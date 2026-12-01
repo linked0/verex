@@ -54,6 +54,12 @@ with the last full roadmap audit at [2026-08-18](../history/2026-08-18-verex-his
 wave 2 UMA work at [2026-08-05](../history/2026-08-05-verex-history.md) /
 [2026-08-06](../history/2026-08-06-verex-history.md).
 
+**Active since 2026-12-01 — wallet dropdown: MetaMask first, then Jayverse Wallet.** jay asked to add
+MetaMask and the Jayverse Wallet extension (`~/work/jayverse-wallet`) to the web's wallet dropdown, so a
+visitor can trade from a wallet verex does not hold (W6 already accepts such orders). Nothing is built yet;
+branch `claude/verex-metamask`. The full spec, build steps, test plan and the MetaMask limits for the agent
+demos are in [details/dec-01-wallet-dropdown-metamask.md](details/dec-01-wallet-dropdown-metamask.md).
+
 **Next step (revised 2026-09-04):** nothing on verex's side is on J2's critical path *right now* —
 rabbit owns the next moves (R-G/R-H, the loop's redeem leg). Verex's committed queue when its turn
 comes: **[W7](#w7)** (MCP, J2 phase 5), then **[W1](#w1)** immediately before the first staging
