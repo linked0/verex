@@ -17,7 +17,23 @@ export * from "./chain";
 
 // Off-chain primitives
 export { getConditionId } from "./conditions";
-export { signOrder, hashOrder, recoverOrderSigner } from "./orders";
+export {
+  signOrder,
+  hashOrder,
+  recoverOrderSigner,
+  orderTypedData,
+  limitAmountsE6,
+  ORDER_TYPES,
+  domainOf,
+} from "./orders";
+export {
+  CANCEL_ORDER_TYPES,
+  CANCEL_DEADLINE_MAX_SEC,
+  cancelOrderTypedData,
+  signCancelOrder,
+  recoverCancelSigner,
+  type CancelOrderMessage,
+} from "./cancel";
 
 // Contract-call helpers
 export * as ct from "./ct";

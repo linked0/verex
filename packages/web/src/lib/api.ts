@@ -317,9 +317,13 @@ export async function patchGroup(body: {
   return data as MarketGroup;
 }
 
-export async function getWallet(index: number): Promise<WalletSummary | null> {
+/// A demo-wallet index, or — for an external wallet — its 0x address. The API
+/// serves both forms on the same path.
+export type WalletTarget = number | string;
+
+export async function getWallet(target: WalletTarget): Promise<WalletSummary | null> {
   try {
-    const res = await fetch(`${BROWSER_API}/wallet/${index}`, { cache: "no-store" });
+    const res = await fetch(`${BROWSER_API}/wallet/${target}`, { cache: "no-store" });
     if (!res.ok) return null;
     return (await res.json()) as WalletSummary;
   } catch {
@@ -327,9 +331,9 @@ export async function getWallet(index: number): Promise<WalletSummary | null> {
   }
 }
 
-export async function getWalletHistory(index: number): Promise<HistoryRow[]> {
+export async function getWalletHistory(target: WalletTarget): Promise<HistoryRow[]> {
   try {
-    const res = await fetch(`${BROWSER_API}/wallet/${index}/history`, { cache: "no-store" });
+    const res = await fetch(`${BROWSER_API}/wallet/${target}/history`, { cache: "no-store" });
     if (!res.ok) return [];
     const data = await res.json();
     return data.history ?? [];
@@ -366,6 +370,39 @@ export async function getPendingRedeems(index: number): Promise<{ jobId: string;
   }
 }
 
+/// What an external wallet's redeem needs about a market, through the browser proxy (lib/external-redeem.ts): the CTF
+/// condition and the two position ids, to check there is something to redeem before sending.
+export async function getMarketRedeemInfo(
+  slug: string,
+): Promise<{ conditionId: `0x${string}`; yesTokenId: bigint; noTokenId: bigint } | null> {
+  try {
+    const res = await fetch(`${BROWSER_API}/markets/${encodeURIComponent(slug)}`, { cache: "no-store" });
+    if (!res.ok) return null;
+    const m = (await res.json()) as { conditionId?: string; yesTokenId?: string; noTokenId?: string };
+    if (!m.conditionId || !/^0x[0-9a-fA-F]{64}$/.test(m.conditionId)) return null;
+    if (!m.yesTokenId || !m.noTokenId || !/^\d+$/.test(m.yesTokenId) || !/^\d+$/.test(m.noTokenId)) return null;
+    return { conditionId: m.conditionId as `0x${string}`, yesTokenId: BigInt(m.yesTokenId), noTokenId: BigInt(m.noTokenId) };
+  } catch {
+    return null;
+  }
+}
+
+/// Report a redeem an external wallet already sent; the API verifies the receipt before recording it.
+export async function postExternalRedeem(body: {
+  slug: string;
+  address: string;
+  txHash: string;
+}): Promise<{ slug: string; jusdReceived: number; txHash: string; recorded: boolean }> {
+  const res = await fetch(`${BROWSER_API}/redeem`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw Object.assign(new Error(data?.error ?? "redeem report failed"), { status: res.status });
+  return data;
+}
+
 export async function postRedeem(body: {
   slug: string;
   accountIndex: number;
@@ -393,6 +430,108 @@ export async function postGroupResolve(body: {
   const data = await res.json();
   if (!res.ok) throw new Error(data?.error ?? "resolve failed");
   return data;
+}
+
+// ── Orders from an external wallet (MetaMask phase 1) ───────────────────────
+
+/// POST /orders' answer. Fills are instant in the DB book; matched pairs
+/// settle on-chain behind `jobId`.
+export type PlaceOrderResult = {
+  orderId: string;
+  status: string;
+  side: "BUY" | "SELL";
+  outcome: string;
+  totalTokens: number;
+  totalJusd: number;
+  avgPrice: number | null;
+  restingSize: number;
+  jobId: string | null;
+  settlement: "PENDING" | "NONE";
+};
+
+/// A limit order the wallet already signed. Only limit orders: the API
+/// refuses an external market order, whose worst-case terms the wallet would
+/// have to sign.
+export async function postSignedOrder(body: {
+  slug: string;
+  outcome: "Yes" | "No";
+  side: "BUY" | "SELL";
+  amount: number;
+  price: number;
+  signedOrder: Record<string, string | number>;
+}): Promise<PlaceOrderResult> {
+  const res = await fetch(`${BROWSER_API}/orders`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ ...body, type: "limit" }),
+  });
+  const data = await res.json().catch(() => null);
+  if (!res.ok) throw new Error(data?.error ?? `order failed (HTTP ${res.status})`);
+  return data as PlaceOrderResult;
+}
+
+/// A resting order. Prisma decimals arrive as strings.
+export type OpenOrder = {
+  id: string;
+  side: "BUY" | "SELL";
+  price: string;
+  size: string;
+  sizeFilled: string;
+  status: string;
+  createdAt: string;
+  market: { slug: string; title: string };
+  outcome: { label: string };
+};
+
+export async function getOpenOrdersByAddress(address: string, slug?: string): Promise<OpenOrder[]> {
+  const qs = new URLSearchParams({ address });
+  if (slug) qs.set("slug", slug);
+  try {
+    const res = await fetch(`${BROWSER_API}/orders?${qs}`, { cache: "no-store" });
+    if (!res.ok) return [];
+    const data = await res.json();
+    return data.orders ?? [];
+  } catch {
+    return [];
+  }
+}
+
+/// What a cancel did, decided under the order's row lock (API order-cancel.ts).
+/// `status` is CANCELLED on success; `sizeFilled` > 0 means part had filled
+/// before the cancel took effect (its settlement may still be pending), and
+/// `cancelledSize` is the remainder this cancel took off the book.
+export type CancelResult = {
+  orderId: string;
+  status: string;
+  size: number;
+  sizeFilled: number;
+  cancelledSize: number;
+  /// Only on a FILLED refusal (409): that fill hadn't settled on chain yet.
+  /// The API recorded the cancel; it applies if the settlement fails.
+  settlementPending?: boolean;
+};
+
+/// Cancel by signature: the maker signs CancelOrder{orderId, deadline}.
+/// A refusal (409: nothing left to cancel) throws with `orderStatus` set to
+/// the status that refused it, e.g. FILLED when a fill won the race, and
+/// `settlementPending` when that fill is still settling.
+export async function cancelOrderSigned(
+  orderId: string,
+  body: { address: string; signature: string; deadline: string },
+): Promise<CancelResult> {
+  const res = await fetch(`${BROWSER_API}/orders/${encodeURIComponent(orderId)}`, {
+    method: "DELETE",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const data = await res.json().catch(() => null);
+  if (!res.ok) {
+    throw Object.assign(new Error(data?.error ?? `cancel failed (HTTP ${res.status})`), {
+      orderStatus: typeof data?.status === "string" ? (data.status as string) : undefined,
+      settlementPending: data?.settlementPending === true,
+    });
+  }
+  return data as CancelResult;
 }
 
 /// Order-book depth for one outcome (browser-side, polled by BookPanel).
@@ -445,6 +584,16 @@ export async function postCreateGroup(
 /// anvil the option must not appear at all rather than be offered and refused.
 export type ApiConfig = {
   chainId: number;
+  /// The CTFExchange — the EIP-712 `verifyingContract` an external wallet
+  /// signs orders and cancels against, and the spender it approves.
+  exchange?: string | null;
+  /// The conditional-tokens contract an external wallet approves for transfers.
+  ctf?: string | null;
+  /// For `wallet_addEthereumChain` on a chain the wallet doesn't know. Served
+  /// since spec step 14; public values only (the API's wallet-chain.ts).
+  chainName?: string | null;
+  rpcUrl?: string | null;
+  nativeSymbol?: string | null;
   tradingEnabled: boolean;
   umaAvailable: boolean;
   umaAdapter: string | null;
@@ -465,6 +614,8 @@ export async function getConfig(): Promise<ApiConfig> {
     // An unreachable API is not a reason to offer an oracle we can't verify.
     return {
       chainId: 0,
+      exchange: null,
+      ctf: null,
       tradingEnabled: false,
       umaAvailable: false,
       umaAdapter: null,

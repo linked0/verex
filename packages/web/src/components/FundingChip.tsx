@@ -15,12 +15,15 @@ import { getFundingBalance, type FundingBalance } from "@/lib/api";
 const POLL_MS = 15_000;
 
 export function FundingChip() {
-  const { accountIndex, isAdmin } = useWallet();
+  const { accountIndex, isAdmin, isExternal } = useWallet();
+  // Card funding is tied to a demo index for now, so an external wallet gets
+  // no chip at all; it funds through the faucet.
+  const hidden = isAdmin || isExternal;
   const { t, intl } = useLocale();
   const [balance, setBalance] = React.useState<FundingBalance | null>(null);
 
   React.useEffect(() => {
-    if (isAdmin) return;
+    if (hidden) return;
     let alive = true;
     const load = async () => {
       const b = await getFundingBalance(accountIndex);
@@ -33,9 +36,9 @@ export function FundingChip() {
       alive = false;
       clearInterval(timer);
     };
-  }, [accountIndex, isAdmin]);
+  }, [accountIndex, hidden]);
 
-  if (isAdmin) return null;
+  if (hidden) return null;
 
   return (
     <Link

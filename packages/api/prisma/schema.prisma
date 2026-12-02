@@ -254,6 +254,10 @@ model Order {
   signedOrder Json?
   orderHash   String?     @unique
   expiresAt   DateTime?
+  /// When the maker's cancel was accepted (src/order-cancel.ts). Also set on a
+  /// FILLED order whose fill had not settled yet: if that settlement fails,
+  /// SETTLE_MATCH onFailed cancels the order instead of reopening it.
+  cancelRequestedAt DateTime?
   createdAt   DateTime    @default(now())
   updatedAt   DateTime    @updatedAt
 
