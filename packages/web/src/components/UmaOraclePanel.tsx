@@ -52,7 +52,7 @@ export function UmaOraclePanel({
   closesAt?: string | null;
 }) {
   const router = useRouter();
-  const { accountIndex } = useWallet();
+  const { accountIndex, isExternal } = useWallet();
   const { t, intl } = useLocale();
   const [life, setLife] = React.useState<UmaLifecycle | null>(null);
   const [busy, setBusy] = React.useState<string | null>(null);
@@ -77,6 +77,7 @@ export function UmaOraclePanel({
   }, [slug, t]);
 
   React.useEffect(() => {
+    if (isExternal) return; // hidden below; nothing to poll for
     refresh();
     const poll = setInterval(refresh, 4000);
     const tick = setInterval(() => setNow(Math.floor(Date.now() / 1000)), 1000);
@@ -84,7 +85,11 @@ export function UmaOraclePanel({
       clearInterval(poll);
       clearInterval(tick);
     };
-  }, [refresh]);
+  }, [refresh, isExternal]);
+
+  // Propose, dispute and vote act as a demo wallet (the API signs for its
+  // index); an external wallet can't take part yet, so the panel is hidden.
+  if (isExternal) return null;
 
   if (!life) {
     return (

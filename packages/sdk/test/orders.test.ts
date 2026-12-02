@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { privateKeyToAccount } from "viem/accounts";
-import { recoverTypedDataAddress } from "viem";
+import { hashTypedData, recoverTypedDataAddress } from "viem";
 
 import {
   hashOrder,
+  limitAmountsE6,
+  orderTypedData,
   recoverOrderSigner,
   signOrder,
   Side,
@@ -48,6 +50,38 @@ const DOMAIN: OrderDomain = {
 describe("hashOrder", () => {
   it("matches the on-chain CTFExchange.hashOrder digest", () => {
     expect(hashOrder(ORDER, DOMAIN)).toBe(EXPECTED_DIGEST);
+  });
+});
+
+// What a browser wallet signs. Hashing it must give the on-chain digest, or a
+// wallet-signed order would recover to a stranger at match time.
+describe("orderTypedData", () => {
+  it("hashes to the on-chain CTFExchange.hashOrder digest", () => {
+    expect(hashTypedData(orderTypedData(ORDER, DOMAIN))).toBe(EXPECTED_DIGEST);
+  });
+});
+
+// The API checks a client's makerAmount/takerAmount against this exact
+// formula, so the rounding direction is part of the contract.
+describe("limitAmountsE6", () => {
+  it("BUY: pays jUSD (ceil), receives tokens", () => {
+    // 10 shares at 0.55 = 5.5 jUSD exactly.
+    expect(limitAmountsE6("BUY", 10_000_000n, 0.55)).toEqual({
+      jusdE6: 5_500_000n,
+      makerAmount: 5_500_000n,
+      takerAmount: 10_000_000n,
+    });
+    // 0.000001 shares at 0.33 = 0.00000033 jUSD, rounded UP to 1e-6.
+    expect(limitAmountsE6("BUY", 1n, 0.33).jusdE6).toBe(1n);
+  });
+
+  it("SELL: gives tokens, asks jUSD (floor)", () => {
+    expect(limitAmountsE6("SELL", 10_000_000n, 0.55)).toEqual({
+      jusdE6: 5_500_000n,
+      makerAmount: 10_000_000n,
+      takerAmount: 5_500_000n,
+    });
+    expect(limitAmountsE6("SELL", 1n, 0.33).jusdE6).toBe(0n);
   });
 });
 

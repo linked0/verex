@@ -70,7 +70,7 @@ function CreateMarketInner() {
   const router = useRouter();
   const { t, intl } = useLocale();
   const categoryLabel = (c: string) => (CATEGORY_LABEL_KEY[c] ? t(CATEGORY_LABEL_KEY[c]) : c);
-  const { accountIndex, isAdmin } = useWallet();
+  const { accountIndex, isAdmin, isExternal } = useWallet();
   const searchParams = useSearchParams();
   const editSlug = searchParams.get("edit");
   const editGroupSlug = searchParams.get("editGroup");
@@ -227,6 +227,17 @@ function CreateMarketInner() {
 
   const progress = job?.result?.progress;
   const failed = job?.status === "FAILED";
+
+  // Creating and editing spend a demo wallet's key (the creator's liquidity,
+  // the operator's edits); an external wallet has neither here.
+  if (isExternal) {
+    return (
+      <main className="container max-w-2xl space-y-4 py-8">
+        <h1 className="text-2xl font-bold">{t(editing ? "create.editTitle" : "create.title")}</h1>
+        <p className="text-sm text-muted-foreground">{t("create.externalGate")}</p>
+      </main>
+    );
+  }
 
   if (editing) {
     // Seeded markets may use a category outside the fixed list — keep it selectable.

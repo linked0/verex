@@ -13,6 +13,7 @@ import { parseUnits, formatUnits, getAddress } from "viem";
 import type { Prisma } from "@prisma/client";
 import {
   hashOrder,
+  limitAmountsE6,
   recoverOrderSigner,
   signOrder,
   Side,
@@ -23,6 +24,8 @@ import {
 } from "@verex/sdk";
 import { prisma } from "./db";
 import { loadChain, account, makeWalletClient } from "./chain";
+import { parseSignedCancel, verifySignedCancel, type SignedCancelBody } from "./cancel-auth";
+import { cancelIfOpen, reopenOrCancelMaker, type CancelOutcome } from "./order-cancel";
 import { enqueueJob, registerHandler } from "./worker";
 
 export const ORDER_PRICE_MIN = 0.01;
@@ -193,19 +196,8 @@ async function buildSignedOrder(args: {
   return signOrder(order, domain, makeWalletClient(args.index));
 }
 
-/// The maker/taker amounts a limit order at (`side`, `sizeE6`, `price`) must
-/// carry. One formula, used both to build verex's own orders and to check a
-/// client's — so a mismatch means the client signed *different terms* than the
-/// ones it is asking the book to record.
-function limitAmountsE6(side: "BUY" | "SELL", sizeE6: bigint, price: number) {
-  const priceE6 = parseUnits(price.toFixed(6), 6);
-  const jusdE6 = side === "BUY" ? ceilDiv(sizeE6 * priceE6, E6) : (sizeE6 * priceE6) / E6;
-  return {
-    jusdE6,
-    makerAmount: side === "BUY" ? jusdE6 : sizeE6,
-    takerAmount: side === "BUY" ? sizeE6 : jusdE6,
-  };
-}
+// `limitAmountsE6` — the maker/taker amounts a limit order must carry — lives
+// in @verex/sdk, so the web builds the very amounts this file checks.
 
 /// V-A: check a client-supplied order before it enters the book.
 ///
@@ -730,16 +722,38 @@ export async function placeOrder(req: PlaceOrderRequest): Promise<PlaceOrderResu
 /// Cancel the unfilled remainder of one of the caller's resting orders.
 /// DB-only ("lazy" cancel): the operator is the only settler, so a
 /// DB-cancelled order can never reach the chain.
-export async function cancelOpenOrder(orderId: string, accountIndex: number): Promise<{ orderId: string; status: string }> {
+///
+/// The read here only finds the maker for the ownership check (it never
+/// changes). Whether anything is left to cancel is decided later, under the
+/// order's row lock (order-cancel.ts): a fill that wins the race gives 409
+/// FILLED, a partial one a CANCELLED answer that reports what had filled.
+export async function cancelOpenOrder(orderId: string, accountIndex: number): Promise<CancelOutcome> {
   const user = account(accountIndex).address as Address;
   const order = await prisma.order.findUnique({ where: { id: orderId } });
   if (!order) throw httpError("order not found", 404);
   if (order.maker !== user) throw httpError("not your order", 403);
-  if (order.status !== "OPEN" && order.status !== "PARTIALLY_FILLED") {
-    throw httpError(`order is ${order.status}`, 400);
-  }
-  const updated = await prisma.order.update({ where: { id: orderId }, data: { status: "CANCELLED" } });
-  return { orderId: updated.id, status: updated.status };
+  return cancelIfOpen(prisma, order.id);
+}
+
+/// The same lazy cancel for a maker verex holds no key for: the caller proves
+/// it is the maker with a CancelOrder signature instead of an index (rules and
+/// status codes in cancel-auth.ts).
+export async function cancelOpenOrderSigned(
+  orderId: string,
+  body: SignedCancelBody,
+): Promise<CancelOutcome> {
+  const cancel = parseSignedCancel(body);
+  const chain = await loadChain();
+  if (chain.chainId === 0) throw httpError("trading is disabled in this environment (no chain configured)", 400);
+  const order = await prisma.order.findUnique({ where: { id: orderId } });
+  if (!order) throw httpError("order not found", 404);
+  await verifySignedCancel({
+    orderId,
+    maker: order.maker,
+    cancel,
+    domain: { chainId: chain.chainId, verifyingContract: chain.exchangeAddr },
+  });
+  return cancelIfOpen(prisma, order.id);
 }
 
 export interface BookLevel {
@@ -797,7 +811,12 @@ export async function getBook(slug: string, outcomeLabel: string, depth = 10): P
 
 /// The caller's open (resting) orders, optionally scoped to one market.
 export async function openOrders(accountIndex: number, slug?: string) {
-  const user = account(accountIndex).address as Address;
+  return openOrdersByAddress(account(accountIndex).address as Address, slug);
+}
+
+/// Open orders by maker address — the form an external wallet uses. `user`
+/// must be checksummed: `maker` is stored that way (getAddress on placement).
+export async function openOrdersByAddress(user: Address, slug?: string) {
   return prisma.order.findMany({
     where: {
       maker: user,
@@ -904,8 +923,14 @@ registerHandler("SETTLE_MATCH", {
         }),
         prisma.order.update({
           where: { id: fill.makerOrderId },
-          data: { sizeFilled: { decrement: tokens }, status: "PARTIALLY_FILLED" },
+          data: { sizeFilled: { decrement: tokens } },
         }),
+        // Reopen the maker only if it is still live and its maker never asked
+        // to cancel. A cancel (the maker's own signed one, or a resolve/MM
+        // sweep) must stick, and so must one that arrived while this fill was
+        // pending (order-cancel.ts): the stored signature has no expiry, so a
+        // revived row would settle on-chain later.
+        ...reopenOrCancelMaker(prisma, fill.makerOrderId),
         prisma.market.update({
           where: { id: p.marketId },
           data: { volume: { decrement: jusd } },

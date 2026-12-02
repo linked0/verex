@@ -56,9 +56,24 @@ wave 2 UMA work at [2026-08-05](../history/2026-08-05-verex-history.md) /
 
 **Active since 2026-12-01 — wallet dropdown: MetaMask first, then Jayverse Wallet.** jay asked to add
 MetaMask and the Jayverse Wallet extension (`~/work/jayverse-wallet`) to the web's wallet dropdown, so a
-visitor can trade from a wallet verex does not hold (W6 already accepts such orders). Nothing is built yet;
-branch `claude/verex-metamask`. The full spec, build steps, test plan and the MetaMask limits for the agent
+visitor can trade from a wallet verex does not hold (W6 already accepts such orders). Branch
+`claude/verex-metamask`. The full spec, build steps, test plan and the MetaMask limits for the agent
 demos are in [details/dec-01-wallet-dropdown-metamask.md](details/dec-01-wallet-dropdown-metamask.md).
+**Status (2026-12-01 18:30 KST):** phase 1 (§3 steps 1–13) is built and every §4 check passes with the real
+Jayverse Wallet extension. Step 14 (`/config` chain name, public RPC and symbol; MetaMask adds an unknown
+chain on 4902) and two low review fixes (a cancel racing a fill; Approve hidden while the jUSD allowance is
+below the order's need) are done and independently reviewed. All code is **uncommitted** in the working tree,
+waiting for jay's review. The cancel-race fix **includes a schema migration**:
+`20261201100000_order_cancel_requested` adds a nullable `Order.cancelRequestedAt`. It is already applied to
+jay's local `verex` database (17:52 KST). If jay rejects the fix, the undo steps are in the history entry
+"Cancel racing a fill, follow-up". **Next:** jay's MetaMask click test (localhost:8545 as Sepolia's default
+RPC, a test account), then his decisions on the open review findings and the commit. The real 4902 → add →
+switch path can't be reached on the local fork (MetaMask knows Sepolia). It needs an API on the devnet 313370
+with a devnet-seeded DB and a web pointed at it, or a prod deploy (which needs the web Dockerfile fix), and it
+is mock-tested only until then. The blow-by-blow and the open findings are in
+[history 2026-12-01](../history/2026-12-01.md) (open findings: "Follow-up run: step 14, cancel race and
+Approve, reviewed; findings still open for jay", minus its medium "The gate over-blocks", which the last entry
+"Approve gate is per side…" fixed).
 
 **Next step (revised 2026-09-04):** nothing on verex's side is on J2's critical path *right now* —
 rabbit owns the next moves (R-G/R-H, the loop's redeem leg). Verex's committed queue when its turn

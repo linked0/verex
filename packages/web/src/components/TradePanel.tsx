@@ -5,6 +5,7 @@
 // trade and the tx hash after.
 
 import * as React from "react";
+import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -17,7 +18,27 @@ import { SettlementChip } from "@/components/SettlementChip";
 import { cents, postTrade, type Market, type TradeResult } from "@/lib/api";
 import { cn } from "@/lib/utils";
 
+// An external wallet (MetaMask, Jayverse Wallet) signs its own limit orders.
+// Loaded on demand, so the sdk and the signing code never reach a demo
+// wallet's bundle.
+const ExternalTradePanel = dynamic(
+  () => import("@/components/ExternalTradePanel").then((m) => m.ExternalTradePanel),
+  {
+    ssr: false,
+    loading: () => (
+      <Card>
+        <CardContent className="h-64 animate-pulse p-6" />
+      </Card>
+    ),
+  },
+);
+
 export function TradePanel({ market }: { market: Market }) {
+  const { isExternal } = useWallet();
+  return isExternal ? <ExternalTradePanel market={market} /> : <DemoTradePanel market={market} />;
+}
+
+function DemoTradePanel({ market }: { market: Market }) {
   const router = useRouter();
   const { accountIndex, summary, refresh } = useWallet();
   const { t, intl } = useLocale();

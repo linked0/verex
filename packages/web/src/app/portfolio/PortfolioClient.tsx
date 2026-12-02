@@ -5,6 +5,7 @@
 // All numbers come from /wallet/:index (chain reads + Trade-table cost basis).
 
 import * as React from "react";
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import { BriefcaseBusiness, Check, Copy, Loader2, Wallet, X } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
@@ -24,6 +25,14 @@ import {
   type HistoryRow,
 } from "@/lib/api";
 import { cn } from "@/lib/utils";
+import { redeemFromWallet } from "@/lib/external-redeem";
+import { walletErrorText } from "@/lib/wallets";
+
+// An external wallet's resting orders, cancelled by signature. Loaded on
+// demand so the signing code stays out of a demo wallet's bundle.
+const OpenOrders = dynamic(() => import("@/components/OpenOrders").then((m) => m.OpenOrders), {
+  ssr: false,
+});
 
 // Grouping/decimal separators follow the active locale, so Korean and English
 // render the same amount with their own conventions.
@@ -39,7 +48,9 @@ const SIDE_KEY = {
 } as const;
 
 export default function PortfolioClient() {
-  const { accountIndex, summary, refresh, isAdmin, loading } = useWallet();
+  const { accountIndex, summary, refresh, isAdmin, loading, isExternal, address, provider, wallet } = useWallet();
+  // Reads key on the address for an external wallet, on the index for a demo one.
+  const walletTarget = isExternal ? address : accountIndex;
   /// History is fetched here rather than in the provider, so it has its own
   /// in-flight flag; the two load together and the UI treats them as one.
   const [historyLoading, setHistoryLoading] = React.useState(true);
@@ -73,24 +84,29 @@ export default function PortfolioClient() {
     setTimeout(() => setCopied(false), 1_500);
   };
 
+  // Rising id: a slow history fetch for a wallet already left must not land under the new one (review, 2026-12-02).
+  const historyReq = React.useRef(0);
   const loadHistory = React.useCallback(async () => {
+    const id = ++historyReq.current;
     // Clear first: the rows on screen belong to the wallet we are leaving.
     setHistory([]);
     setHistoryLoading(true);
     try {
-      setHistory(isAdmin ? [] : await getWalletHistory(accountIndex));
+      const rows = isAdmin || walletTarget === null ? [] : await getWalletHistory(walletTarget);
+      if (id === historyReq.current) setHistory(rows);
     } finally {
-      setHistoryLoading(false);
+      if (id === historyReq.current) setHistoryLoading(false);
     }
-  }, [accountIndex, isAdmin]);
+  }, [walletTarget, isAdmin]);
 
   React.useEffect(() => {
     void loadHistory();
   }, [loadHistory]);
 
-  // Restore in-flight redemption chips on mount / wallet switch.
+  // Restore in-flight redemption chips on mount / wallet switch. An external
+  // wallet's redeem is one transaction the page waits on, so it has none to restore.
   React.useEffect(() => {
-    if (isAdmin) {
+    if (isAdmin || isExternal) {
       setRedeemJobs({});
       return;
     }
@@ -101,7 +117,7 @@ export default function PortfolioClient() {
     return () => {
       alive = false;
     };
-  }, [accountIndex, isAdmin]);
+  }, [accountIndex, isAdmin, isExternal]);
 
   React.useEffect(() => {
     if (!pnlDetails) return;
@@ -124,6 +140,47 @@ export default function PortfolioClient() {
       setError(e?.message ?? t("portfolio.redeemError"));
     } finally {
       setRedeeming(null);
+    }
+  };
+
+  /// Your own wallet (2026-12-02): it sends `redeemPositions` itself, then Verex verifies and records it
+  /// (lib/external-redeem.ts). No job chip — the page waits on the one transaction.
+  ///
+  /// The wallet can change while this waits (the picker stays usable). Everything after the awaits goes through
+  /// `live`, the latest render's functions, and only while the same address is active: the closures of the click would
+  /// refresh and load history for the wallet that was left (review, 2026-12-02).
+  const [redeemPhase, setRedeemPhase] = React.useState<"sign" | "mining" | null>(null);
+  const live = React.useRef({ refresh, loadHistory, address });
+  live.current = { refresh, loadHistory, address };
+  const onRedeemExternal = async (p: Position) => {
+    if (!provider || !address || wallet.kind !== "external") return;
+    const who = address;
+    const still = () => live.current.address === who;
+    setRedeeming(p.slug);
+    setRedeemPhase("sign");
+    setError(null);
+    setToast(null);
+    try {
+      const r = await redeemFromWallet({
+        provider,
+        rdns: wallet.rdns,
+        address,
+        slug: p.slug,
+        onSent: () => setRedeemPhase("mining"),
+      });
+      if (!still()) return;
+      if (r.recorded) setToast({ slug: p.slug, jusd: r.jusdReceived, done: true });
+      else setError(t("portfolio.redeemUnrecorded", { tx: `${r.txHash.slice(0, 10)}…` }));
+    } catch (e) {
+      if (still()) setError(walletErrorText(e, t));
+    } finally {
+      setRedeeming(null);
+      setRedeemPhase(null);
+      // After a failure too: a stale row must not keep offering a redeem that would pay 0.
+      if (still()) {
+        await live.current.refresh();
+        await live.current.loadHistory();
+      }
     }
   };
 
@@ -210,7 +267,10 @@ export default function PortfolioClient() {
         <Card>
           <CardHeader className="pb-1">
             <CardTitle className="flex items-center gap-1.5 text-sm font-medium text-muted-foreground">
-              <Wallet className="h-4 w-4" /> {t("portfolio.walletBalance", { n: accountIndex })}
+              <Wallet className="h-4 w-4" />{" "}
+              {isExternal
+                ? t("portfolio.externalWalletBalance")
+                : t("portfolio.walletBalance", { n: accountIndex })}
             </CardTitle>
           </CardHeader>
           <CardContent className="text-2xl font-bold tabular-nums">
@@ -350,7 +410,26 @@ export default function PortfolioClient() {
                   >
                     {signedMoney(p.pnl)}
                   </div>
+                  {/* Your own wallet: on a row that pays — a win ($1) or an UMA "Unresolvable" split (50¢), where no row is
+                      "won" (review, 2026-12-02). A lost-only redeem pays 0 and still costs gas. One redeem clears both sides
+                      of the market ([1, 2]). */}
+                  {p.marketStatus === "RESOLVED" && isExternal && p.value > 0 && (
+                    <Button
+                      size="sm"
+                      disabled={redeeming !== null || !provider}
+                      onClick={() => void onRedeemExternal(p)}
+                    >
+                      {t(
+                        redeeming !== p.slug
+                          ? "portfolio.redeem"
+                          : redeemPhase === "mining"
+                            ? "portfolio.redeeming"
+                            : "portfolio.redeemSign",
+                      )}
+                    </Button>
+                  )}
                   {p.marketStatus === "RESOLVED" &&
+                    !isExternal &&
                     (redeemJobs[p.slug] ? (
                       <SettlementChip
                         jobId={redeemJobs[p.slug]!}
@@ -371,6 +450,14 @@ export default function PortfolioClient() {
           )}
         </CardContent>
       </Card>
+
+      {isExternal && (
+        <Card>
+          <CardContent className="pt-6">
+            <OpenOrders onChanged={() => void refresh()} />
+          </CardContent>
+        </Card>
+      )}
 
       <Card>
         <CardHeader className="pb-2">

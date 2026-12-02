@@ -34,7 +34,7 @@ const PRESETS = [10, 20, 50];
 const EXPLORER = process.env.NEXT_PUBLIC_EXPLORER_URL ?? "https://devnet.jaylabs.xyz/explorer";
 
 export default function FundingClient() {
-  const { accountIndex, isAdmin } = useWallet();
+  const { accountIndex, isAdmin, isExternal } = useWallet();
   const { t, intl } = useLocale();
   const router = useRouter();
   const params = useSearchParams();
@@ -59,14 +59,14 @@ export default function FundingClient() {
   }, []);
 
   const load = React.useCallback(async () => {
-    if (isAdmin) return;
+    if (isAdmin || isExternal) return;
     const [b, l] = await Promise.all([
       getFundingBalance(accountIndex),
       getFundingLedger(accountIndex),
     ]);
     setBalance(b);
     setLedger(l);
-  }, [accountIndex, isAdmin]);
+  }, [accountIndex, isAdmin, isExternal]);
 
   React.useEffect(() => {
     setBalance(null);
@@ -105,11 +105,13 @@ export default function FundingClient() {
   const money = (v: number) =>
     `$${v.toLocaleString(intl, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
-  if (isAdmin) {
+  if (isAdmin || isExternal) {
     return (
       <main className="container max-w-2xl space-y-6 py-6">
         <h1 className="text-2xl font-bold">{t("funding.title")}</h1>
-        <p className="text-sm text-muted-foreground">{t("funding.operatorNote")}</p>
+        <p className="text-sm text-muted-foreground">
+          {t(isExternal ? "funding.externalNote" : "funding.operatorNote")}
+        </p>
       </main>
     );
   }

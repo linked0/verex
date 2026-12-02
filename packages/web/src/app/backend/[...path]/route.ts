@@ -46,3 +46,9 @@ export async function POST(req: NextRequest, { params }: { params: { path: strin
 export async function PATCH(req: NextRequest, { params }: { params: { path: string[] } }) {
   return proxy(req, params.path);
 }
+
+// Cancel by signature (DELETE /orders/:id with a JSON body) — an external
+// wallet's only way to pull a resting order.
+export async function DELETE(req: NextRequest, { params }: { params: { path: string[] } }) {
+  return proxy(req, params.path);
+}

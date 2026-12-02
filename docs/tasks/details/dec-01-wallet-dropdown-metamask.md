@@ -1,7 +1,18 @@
 # Wallet dropdown: MetaMask first, then Jayverse Wallet — handoff brief (2026-12-01)
 
 > **Start here if you are picking this up cold.** Branch: `claude/verex-metamask` (already created in
-> `/Users/jay/work/verex`, at `main`). Nothing is built yet; this file is the whole spec. The research
+> `/Users/jay/work/verex`, at `main`). **Status 2026-12-01 18:30 KST:** phase 1 (§3 steps 1–13) is built
+> and passes §4. Step 14 (`/config` chain fields + MetaMask's add-chain on 4902) and two low review fixes
+> (a cancel racing a fill; Approve hidden while the jUSD allowance is below the order's need) are done and
+> independently reviewed. All of it is **uncommitted**, waiting for jay's review. **The uncommitted change
+> includes a schema migration:** `packages/api/prisma/migrations/20261201100000_order_cancel_requested` adds a
+> nullable `Order.cancelRequestedAt` for the cancel-vs-fill race fix. It is already applied to jay's local
+> `verex` database (17:52 KST). The undo steps are in the history entry "Cancel racing a fill, follow-up".
+> **Next:** jay's MetaMask click test (localhost:8545 as Sepolia's default RPC, a test account). The real
+> 4902 → add → switch path can't be reached on the local fork, because MetaMask knows Sepolia: it needs an API
+> on the devnet 313370 with a devnet-seeded DB, or a prod deploy. The findings still open for jay are in the
+> history entry "Follow-up run: step 14, cancel race and Approve…", except its medium "The gate over-blocks", fixed
+> in the later entry "Approve gate is per side…" (Sign follows the traded side; see step 9's note). See [history 2026-12-01](../../history/2026-12-01.md). This file is the whole spec. The research
 > behind it was done on 2026-12-01 by reading verex, rabbit, jayverse-wallet and MetaMask's docs. Every
 > claim below has a file:line or URL so you can re-check it.
 
@@ -33,7 +44,9 @@ Decided with jay:
   - **cancel by signature**.
 - **Phase 2, not now:**
   - market orders (a limit at a price bound the user signs);
-  - redeem through the wallet;
+  - redeem through the wallet — **done early, 2026-12-02** (jay: "add redeem button"): Portfolio shows Redeem on a
+    winning row of your own wallet; it sends `redeemPositions` and reports the tx to `POST /redeem`. See
+    [history 2026-12-02](../../history/2026-12-02.md);
   - simulate-before-sign inside Jayverse Wallet.
 - **Local first:** `:3000` web, `:4000` API, anvil on `:8545`. Deploying to staging or prod needs jay's
   explicit go.
@@ -120,6 +133,12 @@ Decided with jay:
    2. Read `/config.chainId`. If `eth_chainId` already equals it, skip the switch.
    3. Otherwise call `wallet_switchEthereumChain`. On error 4902, MetaMask only: `wallet_addEthereumChain`.
    4. If the user cancels or anything fails, **revert to the previous wallet** and show one line.
+      - **Changed 2026-12-02 (jay: "my test MetaMask wallet is connected already … the check mark should be on the
+        MetaMask line"):** this revert now covers only step 1. Once the wallet returns an account it is selected and saved
+        at once, before the chain switch. A refused or unanswered switch keeps it selected, with one line ("connected, but
+        not on Verex's chain yet"); the trade panel's switch button and signing's chain check keep it from trading on the
+        wrong chain. A step that waits more than 5 s shows a hint saying what to approve in the wallet; picking another
+        wallet cancels the wait, and a late answer is ignored. See [history 2026-12-02](../../history/2026-12-02.md).
    - Don't depend on numeric error codes for the Jayverse extension: it sends only `{message}`.
    - **`wallet_addEthereumChain` details (MetaMask):**
      - For Sepolia, `nativeCurrency.symbol` must be `SepoliaETH`, or MetaMask fails with a symbol
@@ -144,6 +163,9 @@ Decided with jay:
    - If either is missing, show one button that sends both transactions: jUSD `approve(exchange, …)` and
      CTF `setApprovalForAll(exchange, true)`.
    - Wait for the receipts. Each step needs a little ETH; say so if the balance is 0.
+   - *(2026-12-01 review)* Only the traded side's approval disables Sign, matching the API's `checkExternalFunds`:
+     a BUY needs a jUSD allowance ≥ its makerAmount, a SELL needs only `isApprovedForAll`. A missing approval for the
+     other side still shows the panel, marked optional, and the step that unblocks the current side is sent first.
 10. **TradePanel, external mode:**
     - Limit tab only; the Market tab is disabled with a one-line reason.
     - Build the Order: `maker = signer = address`, `taker = 0x0`, `signatureType 0`, `feeRateBps 0`,
