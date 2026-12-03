@@ -22,10 +22,11 @@
   },
   "dependencies": {
     "@fastify/cors": "^9.0.1",
+    "@metamask/smart-accounts-kit": "1.7.0",
     "@prisma/client": "^5.18.0",
+    "@verex/sdk": "workspace:*",
     "dotenv": "^16.4.5",
     "fastify": "^4.27.0",
-    "@verex/sdk": "workspace:*",
     "viem": "^2.21.0"
   },
   "devDependencies": {

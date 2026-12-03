@@ -1,23 +1,33 @@
-// Signed cancel — the checks (2026-12-01, phase 1 of the MetaMask wallet).
+// Signed cancel — the checks (2026-12-01, phase 1 of the MetaMask wallet;
+// smart wallets 2026-12-02, spec WP9a and §8 item 18).
 //
-// `DELETE /orders/:id {address, signature, deadline}` is how a maker verex
+// `DELETE /orders/:id {address, signature, deadline}` is how a trader verex
 // holds no key for cancels: it signs `CancelOrder{orderId, deadline}` (typed
 // data in @verex/sdk's cancel.ts) and these checks decide whether that proves
 // it owns the order. Kept free of prisma and chain imports so the rules can be
 // tested without a database (test/cancel-auth.test.ts).
 //
+// Who owns an order: `Order.owner`, the EOA that controls it (spec T6) — the
+// maker for a plain or 7702 order, the Safe's owner for type 2, the account's
+// owner for type 3. The owner is always an EOA, so the check stays offline:
+// the signature must recover to `address`, and `address` must be the owner
+// (§8 item 18). The domain is the order's own exchange, which the caller
+// passes in. The verifier is injectable for tests; it defaults to that
+// offline recover.
+//
 // Status codes, so a client can tell them apart:
 //   400  the request is malformed (address)
 //   401  the signature does not authenticate `address` — missing, unparsable,
 //        expired, deadline too far ahead, or recovering to someone else
-//   403  it does authenticate `address`, but `address` is not the order's maker
+//   403  it does authenticate `address`, but `address` is not the order's owner
 // (A cancel that passes these checks can still get 409 from order-cancel.ts:
 // nothing left to cancel, because the order filled or was already closed.)
 
-import { getAddress, isAddress, isHex } from "viem";
+import { getAddress, isAddress, isHex, recoverTypedDataAddress } from "viem";
 import {
   CANCEL_DEADLINE_MAX_SEC,
-  recoverCancelSigner,
+  cancelOrderTypedData,
+  isSameAddress,
   type Address,
   type Hex,
   type OrderDomain,
@@ -37,6 +47,20 @@ export interface SignedCancel {
   deadline: bigint;
 }
 
+/// The typed data a cancel signs (the SDK's one definition).
+export type CancelTypedData = ReturnType<typeof cancelOrderTypedData>;
+
+/// Does `signature` over `typed` authenticate `address`? Resolves false for a
+/// signature that verifies to someone else; throws for one that can't be
+/// parsed at all.
+export type CancelVerifier = (typed: CancelTypedData, address: Address, signature: Hex) => Promise<boolean>;
+
+/// The default: offline ECDSA recover (§8 item 18 — the owner is an EOA).
+/// Plain ecrecover, no code check at the signer, so an EOA carrying an
+/// EIP-7702 delegation still verifies.
+export const recoverVerifier: CancelVerifier = async (typed, address, signature) =>
+  isSameAddress(await recoverTypedDataAddress({ ...typed, signature }), address);
+
 function statusError(message: string, statusCode: 400 | 401 | 403): Error {
   return Object.assign(new Error(message), { statusCode });
 }
@@ -54,7 +78,7 @@ function parseDeadline(raw: unknown): bigint | null {
 /// CANCEL_DEADLINE_MAX_SEC — so a leaked cancel signature dies within minutes.
 /// (Replaying one inside the window gets 409: the order is already CANCELLED.)
 export function parseSignedCancel(body: SignedCancelBody, nowSec = Math.floor(Date.now() / 1000)): SignedCancel {
-  if (typeof body.address !== "string" || !isAddress(body.address)) {
+  if (typeof body.address !== "string" || !isAddress(body.address, { strict: false })) {
     throw statusError("address is not a valid 0x address", 400);
   }
   if (body.signature === undefined || body.signature === null || body.signature === "") {
@@ -76,31 +100,29 @@ export function parseSignedCancel(body: SignedCancelBody, nowSec = Math.floor(Da
 }
 
 /// Who signed, and may they cancel this order? The signature covers the order
-/// id, so one signed for another order recovers to a stranger and fails here.
-/// Plain ecrecover only — no code check at the signer, so an EOA carrying an
-/// EIP-7702 delegation still verifies (Verex orders are EOA-signed anyway).
+/// id, so one signed for another order fails to verify here.
 export async function verifySignedCancel(args: {
   orderId: string;
-  /// The stored order's maker.
-  maker: string;
+  /// The stored order's owner (`order.owner ?? order.maker` for rows written
+  /// before the column existed). Any letter case.
+  owner: string;
   cancel: SignedCancel;
+  /// The order's own exchange: `{chainId, verifyingContract: order.exchange}`.
   domain: OrderDomain;
+  verify?: CancelVerifier;
 }): Promise<void> {
   const { cancel } = args;
-  let recovered: Address;
+  const typed = cancelOrderTypedData({ orderId: args.orderId, deadline: cancel.deadline }, args.domain);
+  let ok: boolean;
   try {
-    recovered = await recoverCancelSigner(
-      { orderId: args.orderId, deadline: cancel.deadline },
-      args.domain,
-      cancel.signature,
-    );
+    ok = await (args.verify ?? recoverVerifier)(typed, cancel.address, cancel.signature);
   } catch {
     throw statusError("cancel signature is malformed", 401);
   }
-  if (recovered.toLowerCase() !== cancel.address.toLowerCase()) {
-    throw statusError(`cancel signature recovers to ${recovered}, not ${cancel.address}`, 401);
+  if (!ok) {
+    throw statusError(`cancel signature does not recover to ${cancel.address}`, 401);
   }
-  if (args.maker.toLowerCase() !== cancel.address.toLowerCase()) {
+  if (!isSameAddress(args.owner, cancel.address)) {
     throw statusError("not your order", 403);
   }
 }

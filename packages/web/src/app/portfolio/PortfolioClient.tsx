@@ -3,6 +3,12 @@
 // Portfolio: the active demo wallet's jUSD balance and on-chain positions
 // with cost basis / P&L, plus one-click redemption for resolved markets.
 // All numbers come from /wallet/:index (chain reads + Trade-table cost basis).
+//
+// A wallet that signs for itself (external or Verex wallet) is read by its
+// trading account's address — itself, its Safe or its smart account — and
+// redeems through that account's kind adapter (lib/wallet-kinds, spec dec-02
+// WP10b). The balance card names the kind; the header names the owner when it
+// isn't the trading account.
 
 import * as React from "react";
 import dynamic from "next/dynamic";
@@ -25,8 +31,8 @@ import {
   type HistoryRow,
 } from "@/lib/api";
 import { cn } from "@/lib/utils";
-import { redeemFromWallet } from "@/lib/external-redeem";
-import { walletErrorText } from "@/lib/wallets";
+// The light half of lib/wallet-kinds; the adapters (and the sdk) load on a redeem.
+import { accountKey, actionErrorText, canSignFor, kindLabelKey } from "@/lib/wallet-kinds/types";
 
 // An external wallet's resting orders, cancelled by signature. Loaded on
 // demand so the signing code stays out of a demo wallet's bundle.
@@ -48,7 +54,13 @@ const SIDE_KEY = {
 } as const;
 
 export default function PortfolioClient() {
-  const { accountIndex, summary, refresh, isAdmin, loading, isExternal, address, provider, wallet } = useWallet();
+  const { accountIndex, summary, refresh, isAdmin, loading, isExternal, address, provider, owner, tradingAccount } =
+    useWallet();
+  // The account as it was read, stable across renders that rebuild the same one.
+  const acctKey = accountKey(tradingAccount);
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- `acctKey` describes `tradingAccount`
+  const account = React.useMemo(() => tradingAccount, [acctKey]);
+  const canSign = canSignFor(owner, provider) && account !== null;
   // Reads key on the address for an external wallet, on the index for a demo one.
   const walletTarget = isExternal ? address : accountIndex;
   /// History is fetched here rather than in the provider, so it has its own
@@ -143,8 +155,9 @@ export default function PortfolioClient() {
     }
   };
 
-  /// Your own wallet (2026-12-02): it sends `redeemPositions` itself, then Verex verifies and records it
-  /// (lib/external-redeem.ts). No job chip — the page waits on the one transaction.
+  /// Your own wallet (2026-12-02): the trading account's kind adapter redeems — a plain wallet sends
+  /// `redeemPositions` itself (lib/external-redeem.ts) — then Verex verifies and records it for the trading account's
+  /// address. No job chip — the page waits on the one redeem.
   ///
   /// The wallet can change while this waits (the picker stays usable). Everything after the awaits goes through
   /// `live`, the latest render's functions, and only while the same address is active: the closures of the click would
@@ -153,7 +166,7 @@ export default function PortfolioClient() {
   const live = React.useRef({ refresh, loadHistory, address });
   live.current = { refresh, loadHistory, address };
   const onRedeemExternal = async (p: Position) => {
-    if (!provider || !address || wallet.kind !== "external") return;
+    if (!canSign || !owner || !account || !address) return;
     const who = address;
     const still = () => live.current.address === who;
     setRedeeming(p.slug);
@@ -161,10 +174,9 @@ export default function PortfolioClient() {
     setError(null);
     setToast(null);
     try {
-      const r = await redeemFromWallet({
-        provider,
-        rdns: wallet.rdns,
-        address,
+      const kinds = await import("@/lib/wallet-kinds");
+      const ctx = await kinds.kindContext({ owner, provider, tradingAccount: account });
+      const r = await kinds.adapterFor(account, kinds.capabilitiesFor(owner)).redeem(ctx, {
         slug: p.slug,
         onSent: () => setRedeemPhase("mining"),
       });
@@ -172,7 +184,7 @@ export default function PortfolioClient() {
       if (r.recorded) setToast({ slug: p.slug, jusd: r.jusdReceived, done: true });
       else setError(t("portfolio.redeemUnrecorded", { tx: `${r.txHash.slice(0, 10)}…` }));
     } catch (e) {
-      if (still()) setError(walletErrorText(e, t));
+      if (still()) setError(actionErrorText(e, t));
     } finally {
       setRedeeming(null);
       setRedeemPhase(null);
@@ -235,6 +247,8 @@ export default function PortfolioClient() {
     );
   }
 
+  // Which kind of account the balance belongs to (none for a plain wallet).
+  const kindLabel = kindLabelKey(account);
   const positions = summary?.positions ?? [];
   const totalValue = positions.reduce((s, p) => s + p.value, 0);
   const totalPnl = positions.reduce((s, p) => s + p.pnl, 0);
@@ -261,6 +275,12 @@ export default function PortfolioClient() {
             )}
           </button>
         )}
+        {/* A Safe or smart account: the address above trades; this one signs for it. */}
+        {isExternal && owner && summary?.address && owner.address.toLowerCase() !== summary.address.toLowerCase() && (
+          <p className="mt-0.5 break-all font-mono text-xs text-muted-foreground">
+            {t("wallet.owner")} · {owner.address}
+          </p>
+        )}
       </div>
 
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
@@ -275,6 +295,14 @@ export default function PortfolioClient() {
           </CardHeader>
           <CardContent className="text-2xl font-bold tabular-nums">
             {summary ? money(summary.jusd) : <Skeleton className="h-8 w-32" />}
+            {/* Whose balance: the kind of trading account (none for a plain wallet). */}
+            {isExternal && kindLabel && (
+              <div className="mt-1.5">
+                <Badge variant="outline" className="whitespace-nowrap px-1.5 py-0 text-[11px] font-medium leading-5">
+                  {t(kindLabel)}
+                </Badge>
+              </div>
+            )}
           </CardContent>
         </Card>
         <Card>
@@ -416,7 +444,7 @@ export default function PortfolioClient() {
                   {p.marketStatus === "RESOLVED" && isExternal && p.value > 0 && (
                     <Button
                       size="sm"
-                      disabled={redeeming !== null || !provider}
+                      disabled={redeeming !== null || !canSign}
                       onClick={() => void onRedeemExternal(p)}
                     >
                       {t(

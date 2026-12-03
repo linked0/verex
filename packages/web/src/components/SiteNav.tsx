@@ -13,9 +13,23 @@ import { useWallet } from "@/components/WalletProvider";
 import { VerexMark } from "@/components/VerexMark";
 import { FaucetButton } from "@/components/FaucetButton";
 import { FundingChip } from "@/components/FundingChip";
+import { SmartAccountBadge } from "@/components/SmartAccountBadge";
+import { VerexWalletMenu } from "@/components/VerexWalletMenu";
+import type { MessageKey } from "@/lib/i18n";
+import { TRADE_FROM_MODES, isTradeFrom, type TradeFrom } from "@/lib/trading-account";
 import { KNOWN_WALLETS, METAMASK_RDNS, shortAddress } from "@/lib/wallets";
 
 const EXTERNAL_PREFIX = "ext:";
+/// The Verex wallet (browser key), under "Your wallets".
+const LOCAL_OPTION = "local:verex";
+/// "Trade from" options: `from:self`, `from:safe`, `from:4337`.
+const FROM_PREFIX = "from:";
+
+const TRADE_FROM_LABEL: Record<TradeFrom, { full: MessageKey; short: MessageKey }> = {
+  self: { full: "nav.tradeFromSelf", short: "nav.tradeFromSelfShort" },
+  safe: { full: "nav.tradeFromSafe", short: "nav.tradeFromSafeShort" },
+  "4337": { full: "nav.tradeFrom4337", short: "nav.tradeFrom4337Short" },
+};
 
 export function SiteNav() {
   const router = useRouter();
@@ -34,6 +48,13 @@ export function SiteNav() {
     connectHint,
     walletError,
     clearWalletError,
+    owner,
+    tradeFrom,
+    setTradeFrom,
+    tradeFromOptions,
+    smartConfig,
+    localWalletAddress,
+    selectLocal,
   } = useWallet();
   const { t, intl } = useLocale();
 
@@ -68,10 +89,54 @@ export function SiteNav() {
     return { ...w, announced, label, short };
   });
 
+  // The Verex wallet: only while the API runs on a local node
+  // (`/config.localWalletAllowed`), or while a saved one is being restored.
+  const localActive = wallet.kind === "local" ? wallet.address : null;
+  const localShown = localActive ?? localWalletAddress;
+  const localOption =
+    smartConfig.localWalletAllowed || localActive
+      ? {
+          label: localShown ? t("nav.verexWallet", { address: shortAddress(localShown) }) : t("nav.verexWalletCreate"),
+          short: localActive ? `0x…${localActive.slice(-4)}` : t("nav.verexWalletShort"),
+        }
+      : null;
+
+  // "Trade from": which account an owner wallet trades as. Listed only when
+  // there is a choice to make — with just "this wallet" on offer (Safe and
+  // 4337 not enabled), the picker stays exactly as it was.
+  const fromModes = owner ? TRADE_FROM_MODES.filter((m) => tradeFromOptions[m]) : [];
+  const fromOptions =
+    fromModes.length > 1
+      ? fromModes.map((m) => {
+          const full = t(TRADE_FROM_LABEL[m].full);
+          const short = t(TRADE_FROM_LABEL[m].short);
+          const active = m === tradeFrom;
+          return {
+            mode: m,
+            label: active ? t("nav.tradeFromActive", { label: full }) : full,
+            short: active ? t("nav.tradeFromActive", { label: short }) : short,
+          };
+        })
+      : [];
+
   const selectValue =
-    wallet.kind === "external" ? `${EXTERNAL_PREFIX}${wallet.rdns}` : String(accountIndex);
+    wallet.kind === "external"
+      ? `${EXTERNAL_PREFIX}${wallet.rdns}`
+      : wallet.kind === "local"
+        ? LOCAL_OPTION
+        : String(accountIndex);
 
   const onWalletChange = (value: string) => {
+    if (value === LOCAL_OPTION) {
+      void selectLocal();
+      return;
+    }
+    if (value.startsWith(FROM_PREFIX)) {
+      // The select stays on the wallet; the mode shows as the ✓ and the badge.
+      const mode = value.slice(FROM_PREFIX.length);
+      if (isTradeFrom(mode)) setTradeFrom(mode);
+      return;
+    }
     if (!value.startsWith(EXTERNAL_PREFIX)) {
       setAccountIndex(Number(value));
       return;
@@ -172,7 +237,17 @@ export function SiteNav() {
                     {o.short}
                   </option>
                 ))}
+                {localOption && <option value={LOCAL_OPTION}>{localOption.short}</option>}
               </optgroup>
+              {fromOptions.length > 0 && (
+                <optgroup label={t("nav.tradeFromShort")}>
+                  {fromOptions.map((o) => (
+                    <option key={o.mode} value={`${FROM_PREFIX}${o.mode}`}>
+                      {o.short}
+                    </option>
+                  ))}
+                </optgroup>
+              )}
               <optgroup label={t("nav.demoWalletsShort")}>
                 {[1, 2, 3, 4, 5].map((i) => (
                   <option key={i} value={i}>
@@ -194,7 +269,17 @@ export function SiteNav() {
                     {o.label}
                   </option>
                 ))}
+                {localOption && <option value={LOCAL_OPTION}>{localOption.label}</option>}
               </optgroup>
+              {fromOptions.length > 0 && (
+                <optgroup label={t("nav.tradeFrom")}>
+                  {fromOptions.map((o) => (
+                    <option key={o.mode} value={`${FROM_PREFIX}${o.mode}`}>
+                      {o.label}
+                    </option>
+                  ))}
+                </optgroup>
+              )}
               <optgroup label={t("nav.demoWallets")}>
                 {[1, 2, 3, 4, 5].map((i) => (
                   <option key={i} value={i}>
@@ -204,6 +289,7 @@ export function SiteNav() {
                 <option value={0}>{t("nav.operatorWallet")}</option>
               </optgroup>
             </select>
+            <SmartAccountBadge />
             <span className="hidden tabular-nums text-muted-foreground sm:inline">
               {isAdmin ? (
                 t("nav.admin")
@@ -235,6 +321,7 @@ export function SiteNav() {
               </div>
             )}
           </div>
+          <VerexWalletMenu />
           <div className="flex items-center">
             <LocaleToggle />
             <ThemeToggle />

@@ -32,8 +32,15 @@ export const KNOWN_WALLETS: { rdns: string; name: string; installUrl?: string }[
   { rdns: JAYVERSE_RDNS, name: "Jayverse Wallet" },
 ];
 
+/// The Verex wallet (spec dec-02 T9): a key generated and kept in this browser
+/// (lib/local-wallet.ts), offered only while `/config.localWalletAllowed`.
+/// Deliberately NOT in KNOWN_WALLETS: `watchWallets` keeps only announced
+/// rdns values from that list, and no extension may claim to be this one.
+export const VEREX_LOCAL = "xyz.verex.local";
+export const VEREX_LOCAL_NAME = "Verex wallet";
+
 export const walletName = (rdns: string) =>
-  KNOWN_WALLETS.find((w) => w.rdns === rdns)?.name ?? rdns;
+  rdns === VEREX_LOCAL ? VEREX_LOCAL_NAME : (KNOWN_WALLETS.find((w) => w.rdns === rdns)?.name ?? rdns);
 
 /// Listen for announcements, then ask every wallet to announce. Returns the
 /// unsubscribe. Only the known rdns values are kept; the first announcement
@@ -79,6 +86,15 @@ export function walletErrorCode(e: unknown): number | undefined {
 /// 4001 is the standard "user rejected". The Jayverse extension sends only
 /// `{message}`, so this is a nicety for MetaMask, never something to rely on.
 export const isUserRejection = (e: unknown) => walletErrorCode(e) === 4001;
+
+/// The wallet doesn't implement the method (-32601 from the node a wallet
+/// proxies to, 4200 "unsupported method"), or won't answer it for this
+/// account (4100). The `wallet_getCapabilities` probe treats all three as
+/// "no batching here" and falls back to separate transactions.
+export const isMethodUnsupported = (e: unknown) => {
+  const code = walletErrorCode(e);
+  return code === -32601 || code === 4200 || code === 4100;
+};
 
 /// One line for the UI.
 export function walletErrorText(e: unknown, t: Translate): string {

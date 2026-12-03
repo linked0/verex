@@ -88,6 +88,27 @@ model ChainConfig {
   /// is true — a one-address-one-vote jury on a real oracle would be theatre.
   umaOracleAddr String?
   umaOracleMock Boolean @default(false)
+
+  // ── Smart wallets (docs/tasks/details/dec-02-smart-wallets-spec.md §2.1, T3).
+  // `exchangeAddr` above stays exchange A, the legacy CTFExchange, for good:
+  // it is what pre-existing orders were signed against, and the migration's
+  // Order.exchange backfill reads it. Every address is stored as written
+  // (checksummed); compare case-insensitively.
+
+  /// Exchange B, VerexCTFExchange: the same ABI as A plus signature type 3
+  /// (ERC-1271). Null until deploy-smart-wallets.ts has run on this chain.
+  exchange1271Addr  String?
+  /// VerexSafeFactory, set with setSafeFactory on both A and B (spec T4).
+  safeFactoryAddr   String?
+  /// SafeApprovals: the delegatecall target a new Safe's setup uses to approve
+  /// jUSD and the CTF for A and B.
+  safeApprovalsAddr String?
+  /// VerexPaymaster (VerifyingPaymaster v0.7) behind POST /aa/paymaster.
+  paymasterAddr     String?
+  /// Which exchange matches and settles: "legacy" (A) or "erc1271" (B). Only
+  /// one is active at a time; orders signed for the other are parked, never
+  /// cancelled (spec T3). Flipped only by set-active-exchange.ts.
+  activeExchange    String  @default("legacy")
 }
 
 /// A binary prediction market backed by an on-chain CTF condition.
@@ -261,8 +282,30 @@ model Order {
   createdAt   DateTime    @default(now())
   updatedAt   DateTime    @updatedAt
 
+  // ── Smart wallets (spec §2.2, T6). Nullable or defaulted so code that does
+  // not know these columns keeps writing orders; the migration backfills old
+  // rows. Addresses are stored checksummed; compare case-insensitively.
+
+  /// The order's `signer` field: maker itself for types 0 and 3, the owner EOA
+  /// for type 2 (maker = the owner's Safe).
+  signer        String?
+  /// The EOA that controls the order: the maker for type 0, the signer for
+  /// type 2, the verified owner for type 3 (where signer = maker = the
+  /// account). Self-match exclusion and signed cancels key on it.
+  owner         String?
+  /// 0 = EOA (plain or 7702), 2 = POLY_GNOSIS_SAFE, 3 = POLY_1271.
+  signatureType Int     @default(0)
+  /// The exchange the order was signed for (its EIP-712 verifyingContract).
+  /// Null means the legacy exchange A (ChainConfig.exchangeAddr). Matching and
+  /// the book only see rows whose exchange is the active one.
+  exchange      String?
+  /// Why the order was cancelled when it was not the maker's request, e.g. a
+  /// settlement fault the maker caused (spec §4). Null for ordinary cancels.
+  cancelReason  String?
+
   @@index([outcomeId, status, side, price, createdAt])
   @@index([maker, status])
+  @@index([owner, status])
 }
 
 enum ChainJobType {
@@ -270,6 +313,7 @@ enum ChainJobType {
   RESOLVE // reportPayouts for a market (or every member of a group)
   REDEEM // redeemPositions for a user in a resolved market
   CREATE_GROUP // batch-create a market group's on-chain backbone
+  RELAY // a gasless user action sent by the relayer key, in its own worker lane (spec T10)
 }
 
 enum ChainJobStatus {
@@ -297,6 +341,36 @@ model ChainJob {
   updatedAt   DateTime       @updatedAt
 
   @@index([status, runAfter])
+}
+
+// ── Relayer and paymaster spend (spec T10, §8 items 5–6) ───────────────────
+
+enum RelayerSpendStatus {
+  SIGNED // paymaster sponsorship signed (pm_getPaymasterData); charged at maxCostWei until reconciled
+  SENT // relayer broadcast the tx; written straight after broadcast so a re-run waits instead of resending
+  MINED // receipt seen; gasUsed and gasCostWei are the real figures
+}
+
+/// One sponsored action, the ledger behind the relayer's per-subject rate
+/// limit and rolling 24-hour gas budget, so both survive restarts. A row is
+/// either a relayer broadcast (txHash) or a paymaster signature (userOpHash);
+/// a sponsored UserOp may gain its bundle txHash once reconciled. Only
+/// pm_getPaymasterData and real broadcasts write rows.
+model RelayerSpend {
+  id         String             @id @default(cuid())
+  kind       String // "7702" | "safe" | "4337"
+  subject    String // the owner EOA the spend is charged to (checksummed)
+  status     RelayerSpendStatus
+  txHash     String?            @unique
+  userOpHash String?            @unique
+  /// Upper bound charged at signing/sending (gas limit × max fee).
+  maxCostWei BigInt?
+  gasUsed    BigInt?
+  gasCostWei BigInt?
+  createdAt  DateTime           @default(now())
+
+  @@index([subject, createdAt])
+  @@index([createdAt])
 }
 
 /// YES-price history for charts. Seeded with synthetic history, appended on

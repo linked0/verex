@@ -1,0 +1,15 @@
+// Type-checks packages/api/scripts together with src (the base tsconfig.json covers src only).
+//   pnpm --filter @verex/api exec tsc -p tsconfig.scripts.json
+// noEmit: nothing is written. Smart-wallets spec §8c item 3 (Wave 2F).
+//
+// The two excluded scripts carry type errors from before the smart-wallets build (viem typing of
+// `chain: null as never` and an unnarrowed CLI argument). Drop them from "exclude" once fixed.
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "rootDir": ".",
+    "noEmit": true
+  },
+  "include": ["scripts/**/*.ts", "src/**/*.ts"],
+  "exclude": ["scripts/gen-demo-mnemonic.ts", "scripts/uma-e2e-fork.ts"]
+}

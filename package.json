@@ -10,7 +10,10 @@
     "test": "turbo run test",
     "lint": "turbo run lint",
     "clean": "turbo run clean",
-    "verex": "node packages/cli/dist/index.js"
+    "verex": "node packages/cli/dist/index.js",
+    "fund:local": "bash scripts/fund-local.sh",
+    "aa:bundler": "bash scripts/aa-local.sh",
+    "aa:libs": "bash scripts/aa-libs.sh"
   },
   "devDependencies": {
     "turbo": "^2.0.0",

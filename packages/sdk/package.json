@@ -13,6 +13,7 @@
     "clean": "rm -rf dist src/abis"
   },
   "devDependencies": {
+    "@metamask/smart-accounts-kit": "1.7.0",
     "typescript": "^5.4.0",
     "vitest": "^2.1.0"
   },

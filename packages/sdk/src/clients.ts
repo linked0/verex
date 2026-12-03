@@ -86,6 +86,16 @@ export interface ExchangeClient {
 
   hashOrderViaContract: (order: Order) => Promise<Hex>;
   getDomainSeparator: () => Promise<Hex>;
+
+  /// The maker's current exchange nonce (a new order must carry it).
+  nonces: (account: Address) => Promise<bigint>;
+  /// eth_call `validateOrder`; throws an `ExchangeRevertError` on a revert.
+  validateOrder: (signedOrder: Order) => Promise<void>;
+  /// The type-2 maker (Safe) for `owner`; reverts while no Safe factory is set.
+  getSafeAddress: (owner: Address) => Promise<Address>;
+  /// The Safe factory, or the zero address when Safe trading is off.
+  getSafeFactory: () => Promise<Address>;
+  isValidNonce: (account: Address, nonce: bigint) => Promise<boolean>;
 }
 
 export function createExchangeClient(args: {
@@ -123,6 +133,12 @@ export function createExchangeClient(args: {
 
     hashOrderViaContract: (order) => exchange.hashOrderViaContract(publicClient, address, order),
     getDomainSeparator: () => exchange.getDomainSeparator(publicClient, address),
+
+    nonces: (account) => exchange.nonces(publicClient, address, account),
+    validateOrder: (signedOrder) => exchange.validateOrder(publicClient, address, signedOrder),
+    getSafeAddress: (owner) => exchange.getSafeAddress(publicClient, address, owner),
+    getSafeFactory: () => exchange.getSafeFactory(publicClient, address),
+    isValidNonce: (account, nonce) => exchange.isValidNonce(publicClient, address, account, nonce),
   };
 }
 

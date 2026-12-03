@@ -18,8 +18,26 @@
 // an explicit AccountConfig and adds the API-specific bits (the ChainConfig
 // DB row / loadChain() below). packages/cli builds its own separate,
 // deliberately env-insensitive AccountConfig for the same SDK functions.
+//
+// Smart wallets (docs/tasks/details/dec-02-smart-wallets-spec.md §2.6): the
+// ctx also carries exchange B (ERC-1271), which of A/B is active, the Safe
+// factory and the paymaster, plus `exchangeFor`/`exchangeReader` for the
+// exchange a given order was signed for, and the relayer's wallet client.
 
-import type { Hex, PublicClient, WalletClient } from "viem";
+import { createHash } from "node:crypto";
+import {
+  createWalletClient,
+  getAddress,
+  http,
+  isAddress,
+  type Chain,
+  type Hex,
+  type HttpTransport,
+  type PrivateKeyAccount,
+  type PublicClient,
+  type WalletClient,
+} from "viem";
+import { privateKeyToAccount, privateKeyToAddress } from "viem/accounts";
 import {
   ANVIL_MNEMONIC,
   CHAINS,
@@ -32,6 +50,7 @@ import {
   createJusdClient,
   createUmaAdapterClient,
   createUmaOracleClient,
+  isSameAddress,
   type AccountConfig,
   type Address,
   type CTClient,
@@ -154,12 +173,162 @@ export function makeWalletClient(index: number): WalletClient {
   return sdkMakeWalletClient(chainAccounts(), index);
 }
 
+// ── Relayer (spec T10, T17, §2.6) ───────────────────────────────────────────
+//
+// The relayer pays the gas for the gasless setups and redeems (7702, Safe,
+// 4337 self-relay). Its key is fresh and fork-only: VEREX_RELAYER_KEY in
+// <repo>/.env, funded with anvil_setBalance by scripts/fund-local.sh. It is
+// never the operator's key, and it only runs against a loopback node — the
+// fork shares chain id 11155111 with real Sepolia, so nothing the relayer
+// signs may be meant for a public chain.
+//
+// Never log, echo or return the key. Every message below names the variable
+// only (and never the RPC URL, which can carry a provider API key).
+
+export type RelayerWalletClient = WalletClient<HttpTransport, Chain, PrivateKeyAccount>;
+
+const PRIVATE_KEY_RE = /^0x[0-9a-fA-F]{64}$/;
+
+/// operatorAddressOnly's last answer, keyed on a SHA-256 digest of its env
+/// inputs (the memo never holds a key or mnemonic itself).
+let operatorMemo: { inputs: string; address: Address | null } | null = null;
+
+/// The address this process signs operator transactions as (account 0), or
+/// null when it can't be derived. Address only: VEREX_OPERATOR_KEY goes
+/// through privateKeyToAddress, never into an account object that could sign
+/// (spec §8b item 22). Without that key, account 0 is the demo mnemonic's.
+///
+/// Memoized on VEREX_OPERATOR_KEY and VEREX_DEMO_MNEMONIC (Wave 3F): GET
+/// /config and /relayer/status call this through relayerAccount() on every
+/// request, and the mnemonic path is PBKDF2 + BIP32. Keyed on the env
+/// values, so a change (the in-process T17 test) is picked up at once.
+function operatorAddressOnly(): Address | null {
+  const inputs = createHash("sha256")
+    .update(`${process.env.VEREX_OPERATOR_KEY ?? ""}\0${process.env.VEREX_DEMO_MNEMONIC ?? ""}`)
+    .digest("hex");
+  if (operatorMemo?.inputs === inputs) return operatorMemo.address;
+  let address: Address | null;
+  try {
+    const key = chainAccounts().operatorKey;
+    if (key) address = PRIVATE_KEY_RE.test(key) ? privateKeyToAddress(key) : null;
+    else address = accountAddress(0);
+  } catch {
+    address = null; // no mnemonic on a real chain: there is no account 0 to compare
+  }
+  operatorMemo = { inputs, address };
+  return address;
+}
+
+function relayerAccount(): PrivateKeyAccount {
+  if (!IS_LOCAL_NODE) {
+    throw new Error("relayer disabled: VEREX_RPC_URL is not a loopback node (IS_LOCAL_NODE is false)");
+  }
+  const key = process.env.VEREX_RELAYER_KEY?.trim();
+  if (!key) throw new Error("relayer disabled: VEREX_RELAYER_KEY is unset");
+  if (!PRIVATE_KEY_RE.test(key)) {
+    throw new Error("relayer disabled: VEREX_RELAYER_KEY is not 0x followed by 64 hex characters");
+  }
+  const acct = privateKeyToAccount(key as Hex);
+  // T17: never the operator. Two checks, because either can be missing: the
+  // ChainConfig operator as of the last loadChain() (null before the first),
+  // and the account-0 address this process itself signs operator txs as.
+  const operators = [cached?.operator, operatorAddressOnly()];
+  if (operators.some((op) => op && isSameAddress(acct.address, op))) {
+    throw new Error("relayer disabled: VEREX_RELAYER_KEY is the operator's key — use a fresh key (spec T17)");
+  }
+  return acct;
+}
+
+/// The relayer's address, or null while it is disabled. For /config and
+/// /relayer/status, which must answer either way; the reason is in the error
+/// relayerWalletClient() throws.
+export function relayerAddress(): Address | null {
+  try {
+    return relayerAccount().address;
+  } catch {
+    return null;
+  }
+}
+
+/// Wallet client for the RELAY lane. Throws unless this API runs against a
+/// loopback node (IS_LOCAL_NODE) **and** VEREX_RELAYER_KEY holds a well-formed
+/// key that isn't the operator's. Simulation, rate limits and the gas budget
+/// are relayer/send.ts's job, not this one's.
+export function relayerWalletClient(): RelayerWalletClient {
+  return createWalletClient({
+    account: relayerAccount(),
+    chain: CHAIN,
+    transport: http(RPC_URL),
+  });
+}
+
+// ── ChainConfig → ctx ───────────────────────────────────────────────────────
+
+/// Which exchange matches and settles (spec T3): "legacy" is A, the
+/// CTFExchange every pre-existing order was signed for; "erc1271" is B,
+/// VerexCTFExchange, which adds signature type 3.
+export type ActiveExchangeKind = "legacy" | "erc1271";
+
+/// ChainConfig.activeExchange is plain TEXT with no DB constraint, so it is
+/// validated here. Anything other than a usable "erc1271" falls back to
+/// "legacy" with a warning instead of throwing: browsing must keep working,
+/// and A is where every pre-existing order lives. The ctx then reports the
+/// effective kind, so /config never claims an exchange the API isn't using.
+function resolveActiveExchange(raw: string, exchange1271Addr: Address | null): ActiveExchangeKind {
+  if (raw === "legacy") return "legacy";
+  if (raw === "erc1271") {
+    if (exchange1271Addr) return "erc1271";
+    console.warn(
+      `⚠️  ChainConfig.activeExchange is "erc1271" but exchange1271Addr is unset or ` +
+        "not an address — using the legacy exchange. " +
+        "Run packages/api/scripts/deploy-smart-wallets.ts before flipping.",
+    );
+    return "legacy";
+  }
+  console.warn(
+    `⚠️  ChainConfig.activeExchange is ${JSON.stringify(raw)}; expected "legacy" or ` +
+      `"erc1271" — using the legacy exchange.`,
+  );
+  return "legacy";
+}
+
+/// An optional ChainConfig address column, checksummed (§8 item 19), or null
+/// when it is unset or not an address (with a warning, so browsing keeps
+/// working). The ctx, `exchangeFor` and `exchangeReader` therefore only ever
+/// hand out checksummed addresses or null, whatever case a writer stored.
+function optAddr(v: string | null, col: string): Address | null {
+  if (!v) return null;
+  if (!isAddress(v, { strict: false })) {
+    console.warn(`⚠️  ChainConfig.${col} is not an address — treating it as unset`);
+    return null;
+  }
+  return getAddress(v);
+}
+
 export interface ChainCtx {
   chainId: number;
   rpcUrl: string;
   jusdAddr: Address;
   ctfAddr: Address;
+  /// The **active** exchange (spec T3): A while ChainConfig.activeExchange is
+  /// "legacy", B while it is "erc1271". New orders, signed cancels, the book,
+  /// matching and /config.exchange all use this one. (ChainConfig.exchangeAddr
+  /// itself stays A for good; read `legacyExchangeAddr` for A.)
   exchangeAddr: Address;
+  /// Exchange A, the legacy CTFExchange (ChainConfig.exchangeAddr). An Order
+  /// row whose `exchange` is null belongs to A.
+  legacyExchangeAddr: Address;
+  /// Exchange B, VerexCTFExchange (ERC-1271, signature type 3), or null
+  /// until deploy-smart-wallets.ts has run on this chain.
+  exchange1271Addr: Address | null;
+  /// Which of the two `exchangeAddr` is (the effective value; see
+  /// resolveActiveExchange).
+  activeExchangeKind: ActiveExchangeKind;
+  /// VerexSafeFactory F, set on both A and B (spec T4); null means Safe
+  /// trading is off here.
+  safeFactoryAddr: Address | null;
+  /// VerexPaymaster P (VerifyingPaymaster v0.7) behind /aa/paymaster, or null.
+  paymasterAddr: Address | null;
   operator: Address;
   /// Null when no UmaCtfAdapter is deployed here — the UMA option is then not
   /// offered at market creation. True on anvil and on any environment that
@@ -173,7 +342,18 @@ export interface ChainCtx {
   publicClient: PublicClient;
   /// Clients bound to a wallet — pass the account index (0 = operator).
   ctAs: (index: number) => CTClient;
+  /// Bound to the **active** exchange (`exchangeAddr`). Settlement of an
+  /// existing order uses `exchangeFor(order.exchange)` instead.
   exchangeAs: (index: number) => ExchangeClient;
+  /// Operator-signed client for the exchange an order was signed for
+  /// (settlement, cancels, admin). `addr` null/undefined means A, like
+  /// `COALESCE(exchange, legacy)` in SQL; the compare is case-insensitive.
+  /// Any address other than A or B throws before a wallet is built: the
+  /// operator never signs for an exchange ChainConfig doesn't know.
+  exchangeFor: (addr?: string | null) => ExchangeClient;
+  /// Read-only client (nonces, validateOrder, getSafeAddress, …) for A or B,
+  /// resolved like `exchangeFor`. Write methods throw.
+  exchangeReader: (addr?: string | null) => ExchangeClient;
   jusdAs: (index: number) => JusdClient;
   /// Bound to a specific adapter address. Defaults to the environment's, but
   /// takes an override because a market must resolve through the adapter it
@@ -184,11 +364,16 @@ export interface ChainCtx {
 }
 
 let cached: ChainCtx | null = null;
+/// The ChainConfig columns `cached` was built from, as stored. Compared raw
+/// (not against the ctx fields), because the ctx's `exchangeAddr` is the
+/// resolved active exchange rather than the column of that name.
+let cachedKey: string | null = null;
 
 /// Load the deployed addresses from the ChainConfig row the seed script
 /// wrote, and bind viem clients. The ctx is rebuilt whenever the row's
 /// addresses change, so a re-seed is picked up without an API restart
-/// (a stale ctx makes every fill revert on unregistered token ids).
+/// (a stale ctx makes every fill revert on unregistered token ids). The same
+/// goes for the smart-wallet columns and an activeExchange flip.
 export async function loadChain(): Promise<ChainCtx> {
   const cfg = await prisma.chainConfig.findUnique({ where: { id: 1 } });
   if (!cfg) {
@@ -196,14 +381,18 @@ export async function loadChain(): Promise<ChainCtx> {
       "ChainConfig missing — run the seed first (pnpm --filter @verex/api seed)",
     );
   }
-  if (
-    cached &&
-    cached.jusdAddr === cfg.jusdAddr &&
-    cached.ctfAddr === cfg.ctfAddr &&
-    cached.exchangeAddr === cfg.exchangeAddr &&
-    cached.umaAdapterAddr === (cfg.umaAdapterAddr as Address | null) &&
-    cached.umaOracleAddr === (cfg.umaOracleAddr as Address | null)
-  ) {
+  const key = JSON.stringify([
+    cfg.jusdAddr,
+    cfg.ctfAddr,
+    cfg.exchangeAddr,
+    cfg.umaAdapterAddr,
+    cfg.umaOracleAddr,
+    cfg.exchange1271Addr,
+    cfg.safeFactoryAddr,
+    cfg.paymasterAddr,
+    cfg.activeExchange,
+  ]);
+  if (cached && cachedKey === key) {
     return cached;
   }
   const publicClient = makePublicClient();
@@ -238,12 +427,35 @@ export async function loadChain(): Promise<ChainCtx> {
         "leaving it unset derives the operator from the default mnemonic.",
     );
   }
+
+  const legacyExchangeAddr = cfg.exchangeAddr as Address;
+  const exchange1271Addr = optAddr(cfg.exchange1271Addr, "exchange1271Addr");
+  const activeExchangeKind = resolveActiveExchange(cfg.activeExchange, exchange1271Addr);
+  const exchangeAddr =
+    activeExchangeKind === "erc1271" && exchange1271Addr ? exchange1271Addr : legacyExchangeAddr;
+
+  /// A or B for `addr` (null/undefined = A), or throw. See ChainCtx.exchangeFor.
+  const knownExchange = (addr: string | null | undefined): Address => {
+    if (addr === null || addr === undefined) return legacyExchangeAddr;
+    if (isSameAddress(addr, legacyExchangeAddr)) return legacyExchangeAddr;
+    if (exchange1271Addr && isSameAddress(addr, exchange1271Addr)) return exchange1271Addr;
+    throw new Error(
+      `exchange ${String(addr)} is neither the legacy exchange ${legacyExchangeAddr} ` +
+        `nor the ERC-1271 exchange ${exchange1271Addr ?? "(not deployed)"} in ChainConfig`,
+    );
+  };
+
   const ctx: ChainCtx = {
     chainId: cfg.chainId,
     rpcUrl: cfg.rpcUrl,
     jusdAddr: cfg.jusdAddr as Address,
     ctfAddr: cfg.ctfAddr as Address,
-    exchangeAddr: cfg.exchangeAddr as Address,
+    exchangeAddr,
+    legacyExchangeAddr,
+    exchange1271Addr,
+    activeExchangeKind,
+    safeFactoryAddr: optAddr(cfg.safeFactoryAddr, "safeFactoryAddr"),
+    paymasterAddr: optAddr(cfg.paymasterAddr, "paymasterAddr"),
     operator: cfg.operator as Address,
     umaAdapterAddr: (cfg.umaAdapterAddr as Address | null) ?? null,
     umaOracleAddr: (cfg.umaOracleAddr as Address | null) ?? null,
@@ -257,10 +469,16 @@ export async function loadChain(): Promise<ChainCtx> {
       }),
     exchangeAs: (index) =>
       createExchangeClient({
-        address: cfg.exchangeAddr as Address,
+        address: exchangeAddr,
         publicClient,
         walletClient: makeWalletClient(index),
       }),
+    exchangeFor: (addr) => {
+      const address = knownExchange(addr);
+      return createExchangeClient({ address, publicClient, walletClient: makeWalletClient(0) });
+    },
+    exchangeReader: (addr) =>
+      createExchangeClient({ address: knownExchange(addr), publicClient }),
     jusdAs: (index) =>
       createJusdClient({
         address: cfg.jusdAddr as Address,
@@ -294,5 +512,6 @@ export async function loadChain(): Promise<ChainCtx> {
     },
   };
   cached = ctx;
+  cachedKey = key;
   return ctx;
 }
