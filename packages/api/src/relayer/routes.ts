@@ -50,6 +50,8 @@ export async function relayerStatus() {
     localNode: s.localNode,
     kinds: RELAY_KINDS,
     ratePerMin: s.ratePerMin,
+    // Sponsored actions per owner per rolling 24 hours (VEREX_RELAYER_SUBJECT_DAILY).
+    subjectDaily: s.subjectDaily,
     dailyBudgetWei: s.dailyBudgetWei.toString(),
     dailyBudgetLeftWei: s.dailyBudgetLeftWei.toString(),
     spent24hWei: s.spent24hWei.toString(),

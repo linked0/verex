@@ -1,6 +1,5 @@
 import { logEnv } from "./env"; // <repo>/.env then packages/api/.env — see env.ts
 import Fastify from "fastify";
-import cors from "@fastify/cors";
 import { prisma } from "./db";
 import { isAddress, getAddress } from "viem";
 import {
@@ -55,24 +54,38 @@ import {
 } from "./funding";
 import { mmStatus, mmConfigWrite, type MmConfigWrite } from "./mm-admin";
 import { createMarketGroup, type CreateGroupRequest } from "./group-create";
-import { loadChain, accountAddress, IS_LOCAL_NODE, RPC_URL, type ChainCtx } from "./chain";
+import {
+  loadChain,
+  accountAddress,
+  localWalletAllowed,
+  IS_LOCAL_NODE,
+  RPC_URL,
+  SMART_ACCOUNT_CHAIN_IDS,
+  type ChainCtx,
+} from "./chain";
 import { revertDetail } from "./revert";
 // Registers the RELAY job handler on the worker's "relayer" lane at load
 // (spec §8 item 4); its routes are mounted below with registerRelayerRoutes.
 import { registerRelayerRoutes, relayerSummary } from "./relayer";
 import { walletChainInfo } from "./wallet-chain";
+import { registerPreflightGate, tradingPreflight } from "./preflight";
+import { registerCors } from "./cors-policy";
+import { categoryWhere, groupListWhere, marketListWhere } from "./market-visibility";
 import { notifyTelegram } from "./telegram-notify";
 
 const app = Fastify({ logger: true });
 
-// The web frontend runs on a different origin, so allow cross-origin reads.
-app.register(cors, { origin: true });
+// The web frontend runs on a different origin, so allow cross-origin reads —
+// except on /relayer/* and /aa/*, which spend the relayer's gas and the
+// paymaster's sponsorship: those echo only VEREX_WEB_ORIGINS (P3 D4,
+// cors-policy.ts).
+registerCors(app);
+
+// P3: POST /orders, /trade and /relayer/* answer 503 while the contracts they
+// would call have no code on this chain (preflight.ts; cached ~60 s).
+registerPreflightGate(app);
 
 app.get("/health", async () => ({ status: "ok" }));
-
-/// The MetaMask v1.3.0 delegation framework and ERC-4337 contracts the
-/// smart wallets use exist at these addresses on Sepolia, and so on its fork.
-const SMART_ACCOUNT_CHAIN_ID = 11155111;
 
 /// The smart-wallet half of /config (dec-02-smart-wallets-spec.md §2.6).
 /// `exchange` stays the active exchange; these say which one that is, what
@@ -97,8 +110,11 @@ async function smartWalletConfig(chain: ChainCtx) {
     exchanges: { legacy: chain.legacyExchangeAddr, erc1271: chain.exchange1271Addr },
     // Set on both exchanges (spec T4); null while Safe trading is off.
     safeFactory: chain.safeFactoryAddr,
+    // The MetaMask v1.3.0 delegation framework and ERC-4337 contracts sit at
+    // these addresses on Sepolia's forks: the local fork and the Jayverse
+    // devnet (chain.ts SMART_ACCOUNT_CHAIN_IDS).
     smartAccount:
-      chain.chainId === SMART_ACCOUNT_CHAIN_ID
+      SMART_ACCOUNT_CHAIN_IDS.has(chain.chainId)
         ? {
             delegator: DELEGATOR_7702,
             delegationManager: DELEGATION_MANAGER,
@@ -109,7 +125,8 @@ async function smartWalletConfig(chain: ChainCtx) {
           }
         : null,
     // ERC-4337 (design C): the web reaches the bundler and the paymaster only
-    // through these API paths (/aa/* is WP13's). Local fork only, and only once
+    // through these API paths (/aa/* is WP13's). Local fork only (P3 D10: no
+    // bundler or paymaster on the devnet), and only once
     // deploy-smart-wallets.ts has recorded the paymaster.
     aa:
       live && IS_LOCAL_NODE && chain.paymasterAddr
@@ -121,9 +138,9 @@ async function smartWalletConfig(chain: ChainCtx) {
           }
         : null,
     relayer,
-    // The Verex wallet keeps its key in the browser (spec T9): offered only
-    // when this API runs against a loopback node.
-    localWalletAllowed: live && IS_LOCAL_NODE,
+    // The Verex wallet keeps its key in the browser (spec T9): offered against
+    // a loopback node and on the Jayverse devnet (P3 D11; see chain.ts).
+    localWalletAllowed: localWalletAllowed(chain.chainId),
   };
 }
 
@@ -134,6 +151,10 @@ async function smartWalletConfig(chain: ChainCtx) {
 app.get("/config", async () => {
   try {
     const chain = await loadChain();
+    // P3: does every contract trading needs have code here? Cached ~60 s
+    // (preflight.ts), so /config costs no RPC round per request. Null without
+    // a chain (chain id 0).
+    const preflight = chain.chainId !== 0 ? await tradingPreflight(chain) : null;
     return {
       chainId: chain.chainId,
       // The EIP-712 `verifyingContract` for order signing. An external maker
@@ -148,7 +169,11 @@ app.get("/config", async () => {
       // 참여자 패널(rabbit 콘솔)이 operator 잔고를 보여주려면 주소가 필요하다
       // (jay, 2026-09-02). 주소는 비밀이 아니다 — 모든 시드 tx 의 서명자로 이미 공개다.
       operator: chain.operator,
-      tradingEnabled: chain.chainId !== 0,
+      // Off while the preflight finds a contract without code: prod's devnet
+      // can be reset under it (spec §9.0), and an order against an empty
+      // address can never settle. `preflight.missing` says which.
+      tradingEnabled: chain.chainId !== 0 && preflight !== null && preflight.ok,
+      preflight,
       umaAvailable: Boolean(chain.umaAdapterAddr),
       umaAdapter: chain.umaAdapterAddr,
       // True when the oracle is the demo mock whose DVM is a demo-wallet
@@ -168,6 +193,7 @@ app.get("/config", async () => {
       jusd: null,
       operator: null,
       tradingEnabled: false,
+      preflight: null,
       umaAvailable: false,
       umaAdapter: null,
       umaOracleMock: false,
@@ -185,10 +211,12 @@ app.get("/config", async () => {
   }
 });
 
-// Distinct categories — used by the web nav tabs.
+// Distinct categories — used by the web nav tabs. e2e-sw-* test markets
+// don't count (market-visibility.ts).
 app.get("/categories", async () => {
   const rows = await prisma.market.findMany({
     distinct: ["category"],
+    where: categoryWhere(),
     select: { category: true },
     orderBy: { category: "asc" },
   });
@@ -198,15 +226,12 @@ app.get("/categories", async () => {
 // List markets, highest-volume first; optional ?category= and ?q= filters.
 // With ?q= the group MEMBERS match too (searching "Judge" should find the
 // Derby market); without it members stay hidden — the homepage shows the
-// group card instead.
+// group card instead. e2e-sw-* test markets never list (market-visibility.ts);
+// GET /markets/:slug still finds them.
 app.get("/markets", async (req) => {
   const { category, q } = req.query as { category?: string; q?: string };
   const markets = await prisma.market.findMany({
-    where: {
-      ...(q ? {} : { groupId: null }),
-      ...(category ? { category } : {}),
-      ...(q ? { title: { contains: q, mode: "insensitive" as const } } : {}),
-    },
+    where: marketListWhere({ category, q }),
     orderBy: { volume: "desc" },
     include: {
       outcomes: { orderBy: { sortOrder: "asc" } },
@@ -217,14 +242,11 @@ app.get("/markets", async (req) => {
 });
 
 // List market groups (homepage cards): members summarized by probability.
+// CREATING and e2e-sw-* test groups stay hidden (market-visibility.ts).
 app.get("/market-groups", async (req) => {
   const { category, q } = req.query as { category?: string; q?: string };
   const groups = await prisma.marketGroup.findMany({
-    where: {
-      status: { in: ["OPEN", "RESOLVED"] }, // CREATING stays hidden
-      ...(category ? { category } : {}),
-      ...(q ? { title: { contains: q, mode: "insensitive" as const } } : {}),
-    },
+    where: groupListWhere({ category, q }),
     include: {
       markets: {
         orderBy: { sortOrder: "asc" },
@@ -933,6 +955,8 @@ const start = async () => {
     "VEREX_DEPLOY_TARGET",
     "DATABASE_URL",
     "PORT",
+    "VEREX_RELAYER_ON_DEVNET",
+    "VEREX_WEB_ORIGINS",
   ]);
   startWorker();
   await app.listen({ port: Number(process.env.PORT ?? 4000), host: "0.0.0.0" });
