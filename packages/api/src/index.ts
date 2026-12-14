@@ -1,6 +1,5 @@
 import { logEnv } from "./env"; // <repo>/.env then packages/api/.env — see env.ts
 import Fastify from "fastify";
-import cors from "@fastify/cors";
 import { prisma } from "./db";
 import { isAddress, getAddress } from "viem";
 import {
@@ -70,12 +69,16 @@ import { revertDetail } from "./revert";
 import { registerRelayerRoutes, relayerSummary } from "./relayer";
 import { walletChainInfo } from "./wallet-chain";
 import { registerPreflightGate, tradingPreflight } from "./preflight";
+import { registerCors } from "./cors-policy";
 import { notifyTelegram } from "./telegram-notify";
 
 const app = Fastify({ logger: true });
 
-// The web frontend runs on a different origin, so allow cross-origin reads.
-app.register(cors, { origin: true });
+// The web frontend runs on a different origin, so allow cross-origin reads —
+// except on /relayer/* and /aa/*, which spend the relayer's gas and the
+// paymaster's sponsorship: those echo only VEREX_WEB_ORIGINS (P3 D4,
+// cors-policy.ts).
+registerCors(app);
 
 // P3: POST /orders, /trade and /relayer/* answer 503 while the contracts they
 // would call have no code on this chain (preflight.ts; cached ~60 s).
@@ -955,6 +958,8 @@ const start = async () => {
     "VEREX_DEPLOY_TARGET",
     "DATABASE_URL",
     "PORT",
+    "VEREX_RELAYER_ON_DEVNET",
+    "VEREX_WEB_ORIGINS",
   ]);
   startWorker();
   await app.listen({ port: Number(process.env.PORT ?? 4000), host: "0.0.0.0" });
