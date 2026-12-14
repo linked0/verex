@@ -22,6 +22,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Separator } from "@/components/ui/separator";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { DevnetEthInline } from "@/components/DevnetEthButton";
 import { useWallet } from "@/components/WalletProvider";
 import { useLocale } from "@/components/LocaleProvider";
 import { SettlementChip } from "@/components/SettlementChip";
@@ -619,6 +620,8 @@ function ApproveTrading({
             </p>
           )}
           {!adapter.gasless && read.noGas && <p className="font-medium text-no">{t("approve.noGas")}</p>}
+          {/* On the devnet: ETH from the devnet's faucet, then read the wallet again. */}
+          {!adapter.gasless && <DevnetEthInline needed={read.noGas} onFunded={() => void check()} />}
           <Button size="sm" className="w-full" disabled={busy !== null} onClick={() => void approve()}>
             {busy
               ? busy.phase === "step"

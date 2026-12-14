@@ -593,6 +593,16 @@ const en = {
   "preflight.title": "Trading is paused.",
   "preflight.body": "This network's Verex contracts are missing, so orders can't be placed until they are deployed again. Markets can still be browsed.",
   "preflight.missing": "Missing: {list}",
+  // P3: devnet ETH for an extension wallet (D12). {error} is the faucet's own (English) sentence.
+  "devnetEth.button": "Get devnet ETH",
+  "devnetEth.busy": "Sending ETH…",
+  "devnetEth.title": "Your wallet pays gas in devnet ETH. Get 10 ETH from the Jayverse devnet faucet (up to 10 ETH per address per day).",
+  "devnetEth.titleLow": "This wallet has {balance} ETH on the devnet, too little for gas. Get 10 ETH from the Jayverse devnet faucet (up to 10 ETH per address per day).",
+  "devnetEth.balance": "Balance: {balance} ETH.",
+  "devnetEth.sent": "+{amount} ETH → {address}",
+  "devnetEth.sentAny": "Devnet ETH sent → {address}",
+  "devnetEth.tx": "tx {hash}",
+  "devnetEth.failed": "The devnet faucet didn't send ETH: {error}",
 } as const;
 
 export type MessageKey = keyof typeof en;
@@ -1156,6 +1166,15 @@ const ko: Record<MessageKey, string> = {
   "preflight.title": "거래가 일시 중지됐습니다.",
   "preflight.body": "이 네트워크에 Verex 컨트랙트가 없어서 다시 배포될 때까지 주문할 수 없습니다. 마켓은 계속 둘러볼 수 있습니다.",
   "preflight.missing": "없는 컨트랙트: {list}",
+  "devnetEth.button": "데브넷 ETH 받기",
+  "devnetEth.busy": "ETH 받는 중…",
+  "devnetEth.title": "이 지갑은 가스비를 데브넷 ETH로 냅니다. Jayverse 데브넷 Faucet에서 10 ETH를 받으세요(주소마다 하루 10 ETH까지).",
+  "devnetEth.titleLow": "이 지갑의 데브넷 잔액이 {balance} ETH라 가스비가 모자랍니다. Jayverse 데브넷 Faucet에서 10 ETH를 받으세요(주소마다 하루 10 ETH까지).",
+  "devnetEth.balance": "잔액: {balance} ETH.",
+  "devnetEth.sent": "+{amount} ETH → {address}",
+  "devnetEth.sentAny": "데브넷 ETH 받음 → {address}",
+  "devnetEth.tx": "트랜잭션 {hash}",
+  "devnetEth.failed": "데브넷 Faucet이 ETH를 보내지 않았습니다: {error}",
 };
 
 const MESSAGES: Record<Locale, Record<MessageKey, string>> = { en, ko };

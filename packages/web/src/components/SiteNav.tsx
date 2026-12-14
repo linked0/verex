@@ -11,6 +11,7 @@ import { ThemeToggle } from "@/components/ThemeToggle";
 import { useLocale } from "@/components/LocaleProvider";
 import { useWallet } from "@/components/WalletProvider";
 import { VerexMark } from "@/components/VerexMark";
+import { DevnetEthButton } from "@/components/DevnetEthButton";
 import { FaucetButton } from "@/components/FaucetButton";
 import { FundingChip } from "@/components/FundingChip";
 import { SmartAccountBadge } from "@/components/SmartAccountBadge";
@@ -216,6 +217,8 @@ export function SiteNav() {
           )}
           <FaucetButton />
           <FundingChip />
+          {/* An extension wallet on the devnet pays its own gas: devnet ETH from the devnet's faucet. */}
+          <DevnetEthButton />
           <div className="relative flex shrink-0 items-center gap-2 rounded-md border bg-card px-2.5 py-1.5 text-sm">
             {/* Below sm the select's own label ("Wallet 1", "0x…1e77") names
                 the wallet, so the icon goes to save the room. */}
