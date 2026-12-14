@@ -1368,10 +1368,28 @@ Checked read-only on 2026-12-14 10:30 KST: `verex-api-prod` serves `chainId 3133
 
 | WP | What | Status |
 |---|---|---|
-| P3-API | `SMART_ACCOUNT_CHAIN_ID` → both 11155111 and 313370; relayer allowed on devnet only with `VEREX_RELAYER_ON_DEVNET=1`; `localWalletAllowed` on devnet; a **preflight** that checks code at jUSD, CTF, the active exchange(s) and the 7702 pieces, and turns `tradingEnabled` off with `preflight: {ok, missing[]}` in `/config` when any is missing; CORS allowlist (D4); per-subject daily cap (D4); hide `e2e-sw-*` (D3). Unit tests for each. | todo |
-| P3-WEB | A "Get devnet ETH" button for a plain wallet on 313370 (D12); a banner when `/config.preflight.ok` is false; the Verex wallet offered when `/config.localWalletAllowed`. | todo |
-| P3-DEPLOY | `scripts/devnet-redeploy.sh`: DeployCTF on `COLLATERAL_ADDRESS=0x3090…19a6` → `save-deployment.ts` → DeploySmartWallets (B, SafeApprovals, F) → setSafeFactory on A → a code check of every address. `--rpc` and `--dry-run`; refuses the staging operator (D2). Runbook §11 "Devnet redeploy". | todo |
-| P3-REHEARSE | Run P3-DEPLOY against a **local** anvil fork of the devnet on :8546 (no transaction reaches 313370), then the preflight check against it. | todo |
+| P3-API | `SMART_ACCOUNT_CHAIN_ID` → both 11155111 and 313370; relayer allowed on devnet only with `VEREX_RELAYER_ON_DEVNET=1`; `localWalletAllowed` on devnet; a **preflight** that checks code at jUSD, CTF, the active exchange(s) and the 7702 pieces, and turns `tradingEnabled` off with `preflight: {ok, missing[]}` in `/config` when any is missing; CORS allowlist (D4); per-subject daily cap (D4); hide `e2e-sw-*` (D3). Unit tests for each. | done 2026-12-14 (`9a1f634`…`05ee3d7`, merged `2e3f36e`). New env: `VEREX_RELAYER_ON_DEVNET` (only `1` turns it on), `VEREX_WEB_ORIGINS` (default the local dev origins), `VEREX_RELAYER_SUBJECT_DAILY` (default 30). `/config` gains `preflight: {ok, missing[], error?} \| null`; `tradingEnabled = chainId !== 0 && preflight.ok`; POST /orders, /trade and /relayer/* answer 503 while it fails. Every smart-account address has code on devnet (checked read-only). API tests 289/290 (1 skipped: DB). |
+| P3-WEB | A "Get devnet ETH" button for a plain wallet on 313370 (D12); a banner when `/config.preflight.ok` is false; the Verex wallet offered when `/config.localWalletAllowed`. | done 2026-12-14 (`36a1e41`, `e98c7c8`, `6279d53`, merged `fbca42a`). Also fixed a browser-side pin: the Verex wallet refused to sign 7702 off 11155111. Web tests 125/125. |
+| P3-DEPLOY | `scripts/devnet-redeploy.sh`: DeployCTF on `COLLATERAL_ADDRESS=0x3090…19a6` → `save-deployment.ts` → DeploySmartWallets (B, SafeApprovals, F) → setSafeFactory on A → a code check of every address. `--rpc` and `--dry-run`; refuses the staging operator (D2). Runbook §11 "Devnet redeploy". | done 2026-12-14 (`b2470cd`, `9ec845a`, `f1c8547`, merged `42a6128`; `deploy.sh` now passes the relayer settings, `5e50c12`). DeploySmartWallets.s.sol has a devnet path (deployer = operator, sends the operator wiring itself); seed.ts writes exchange1271/safeFactory/safeApprovals and registers markets on B. |
+| P3-REHEARSE | Run P3-DEPLOY against a **local** anvil fork of the devnet on :8546 (no transaction reaches 313370), then the preflight check against it. | done 2026-12-14 on a private anvil fork of the devnet (:8546): 11 txs, 11.44M gas (≈0.011 ETH at 1 gwei), 24/24 on-chain checks, staging-operator guard 12/12. Nothing reached 313370. |
 | P3-LAUNCH | **Waits for jay.** Real redeploy on 313370, prod DB reseed (`DEPLOY_TARGET=devnet`), relayer key in Secret Manager + funded from the faucet, `VEREX_WEB_ORIGINS` and `VEREX_RELAYER_ON_DEVNET=1` on `verex-api-prod`, then `deploy.sh`. | blocked on jay |
 
 **Done when (P3-LAUNCH):** prod `/config` shows `preflight.ok: true` with contracts that have code, and a fresh Verex wallet with 0 ETH sets up, trades and redeems on devnet.
+
+### 9.3 State after the build (2026-12-14) and what is left
+
+All P3 code is on `claude/verex-p3-devnet` (worktree `~/work/verex-wt-p3`; merged tree: sdk/api/web `tsc` clean, API 289/290, web 125/125, redeploy self-test 12/12). Not pushed.
+
+**P3-LAUNCH, in order, when jay says go:**
+1. Top up the prod operator from the devnet faucet: it holds 0.0688 ETH and the script's guard needs 0.2.
+2. `./scripts/devnet-redeploy.sh --rpc https://devnet.jaylabs.xyz/rpc --dry-run`, then without `--dry-run` (runbook §11.4), and commit `deployments.json`.
+3. Create the relayer key in Secret Manager and fund it from the faucet (§11.5).
+4. `./scripts/deploy-prod.sh` (a real seed: it wipes and recreates the prod markets on the new CTF), then §11.7.
+
+**Follow-ups (not blocking the launch):**
+- Web: the trade panels don't read `tradingEnabled` yet; the banner explains and the API refuses with 503.
+- Web: the header "Get devnet ETH" button is hidden at 640–767 px (the header row is already full there).
+- D4 leftovers: LimitedCalls on the 7702 setup delegations, the Safe-route rate lock, the unbounded owner caches.
+- D5 `postLadders` stale MM orders; D6 rabbit's 7715 `context`/`delegationManager` check.
+- A devnet reset wipes Verex again: its backbone is not in the jayverse-devnet seed. Until it is, re-run §11 after a reset (the preflight now makes the outage visible).
+- 4337 on devnet needs a bundler and paymaster there (D10).
