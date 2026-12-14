@@ -23,6 +23,24 @@ export const howTo: Doc = {
             {
               p: "Need more play money? Press **Faucet** — it mints 1,000 test jUSD to the active demo wallet. **Check the result** right next to the wallet selector: the balance there updates immediately (it also appears at the top of your Portfolio). Buying with an empty balance also auto-faucets as a safety net, so you can never get stuck.",
             },
+            {
+              p: "On a local chain the demo wallets are anvil's default accounts, derived from the public mnemonic `test test test test test test test test test test test junk`. Their keys, for importing into MetaMask or using with `cast`:",
+            },
+            {
+              table: {
+                head: ["Wallet", "Address", "Private key"],
+                rows: [
+                  ["Demo Wallet 1", "`0x70997970C51812dc3A010C7d01b50e0d17dc79C8`", "`0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d`"],
+                  ["Demo Wallet 2", "`0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC`", "`0x5de4111afa1a4b94908f83103eb1f1706367c2e68ca870fc3fb9a804cdab365a`"],
+                  ["Demo Wallet 3", "`0x90F79bf6EB2c4f870365E785982E1f101E93b906`", "`0x7c852118294e51e653712a81e05800f419141751be58f605c371e15141b007a6`"],
+                  ["Demo Wallet 4", "`0x15d34AAf54267DB7D7c367839AAf71A00a2C6A65`", "`0x47e179ec197488593b187f80a00eb0da91f1b9d0b13f8733639f19c30a34926a`"],
+                  ["Demo Wallet 5", "`0x9965507D1a55bcC2695C58ba16FB37d819B0A4dc`", "`0x8b3a350cf5c34c9194ca85829a2df0ec3153be0318b5e2d3348e872092edffba`"],
+                ],
+              },
+            },
+            {
+              note: "These keys are public, so they only hold value on a local anvil chain or the Jayverse devnet. Never send real funds to them. Staging (Sepolia) derives its demo wallets from a private mnemonic, so the keys above do not match the wallets there.",
+            },
           ],
         },
         {
@@ -111,6 +129,24 @@ export const howTo: Doc = {
             { img: { src: "/how-to/faucet.png", alt: "상단 내비게이션: 마켓 생성, 포트폴리오, Faucet, 지갑 선택기" } },
             {
               p: "자금이 더 필요하면 **Faucet**을 누르세요. 현재 데모 지갑에 테스트 jUSD 1,000개가 발행됩니다. **결과는 지갑 선택기 바로 옆에서 확인**하세요 — 잔액이 즉시 갱신되며 포트폴리오 상단에도 표시됩니다. 잔액이 0인 상태로 매수해도 자동으로 발행되므로 막히는 일은 없습니다.",
+            },
+            {
+              p: "로컬 체인에서 데모 지갑은 anvil의 기본 계정이며, 공개된 니모닉 `test test test test test test test test test test test junk`에서 나옵니다. MetaMask로 가져오거나 `cast`로 쓸 때 필요한 키는 아래와 같습니다.",
+            },
+            {
+              table: {
+                head: ["지갑", "주소", "개인 키"],
+                rows: [
+                  ["데모 지갑 1", "`0x70997970C51812dc3A010C7d01b50e0d17dc79C8`", "`0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d`"],
+                  ["데모 지갑 2", "`0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC`", "`0x5de4111afa1a4b94908f83103eb1f1706367c2e68ca870fc3fb9a804cdab365a`"],
+                  ["데모 지갑 3", "`0x90F79bf6EB2c4f870365E785982E1f101E93b906`", "`0x7c852118294e51e653712a81e05800f419141751be58f605c371e15141b007a6`"],
+                  ["데모 지갑 4", "`0x15d34AAf54267DB7D7c367839AAf71A00a2C6A65`", "`0x47e179ec197488593b187f80a00eb0da91f1b9d0b13f8733639f19c30a34926a`"],
+                  ["데모 지갑 5", "`0x9965507D1a55bcC2695C58ba16FB37d819B0A4dc`", "`0x8b3a350cf5c34c9194ca85829a2df0ec3153be0318b5e2d3348e872092edffba`"],
+                ],
+              },
+            },
+            {
+              note: "이 키들은 누구나 아는 공개 키라서 로컬 anvil 체인과 Jayverse devnet에서만 의미가 있습니다. 실제 자금은 절대 보내지 마세요. 스테이징(Sepolia)의 데모 지갑은 비공개 니모닉에서 나오므로 위 키와 맞지 않습니다.",
             },
           ],
         },
