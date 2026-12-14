@@ -8,13 +8,23 @@ import { VerexCTFExchange } from "../src/exchange-v2/VerexCTFExchange.sol";
 import { SafeApprovals } from "../src/safe/SafeApprovals.sol";
 import { VerexSafeFactory } from "../src/safe/VerexSafeFactory.sol";
 
-/// @dev The read-only views of exchange A (the legacy CTFExchange) that the preflight needs.
+/// @dev The views of exchange A (the legacy CTFExchange) that the preflight needs, plus the one
+///      admin call the devnet path sends (setSafeFactory).
 interface IExchangeA {
     function getCollateral() external view returns (address);
     function getCtf() external view returns (address);
     function isAdmin(address) external view returns (bool);
     function isOperator(address) external view returns (bool);
     function getSafeFactory() external view returns (address);
+    function setSafeFactory(address) external;
+}
+
+/// @dev The operator's approvals to exchange B (devnet path only).
+interface IOperatorAllowances {
+    function allowance(address owner, address spender) external view returns (uint256);
+    function approve(address spender, uint256 amount) external returns (bool);
+    function isApprovedForAll(address owner, address operator) external view returns (bool);
+    function setApprovalForAll(address operator, bool approved) external;
 }
 
 /// @notice Smart wallets, contracts half: deploys exchange B (VerexCTFExchange, order type 3),
@@ -46,6 +56,16 @@ interface IExchangeA {
 ///         for every market, the ChainConfig update, and an owner-signed MultiSend SafeTx for each
 ///         existing Safe to approve newB (Safes created from now on approve newB during setup).
 ///
+///         Devnet (chain 313370, spec §9 D2; driven by scripts/devnet-redeploy.sh): the prod
+///         operator deploys and administers everything, so there VEREX_DEPLOYER_KEY MUST be the
+///         operator's key (deployer == OPERATOR_ADDR) and the fork-only rules above (fresh key,
+///         not an A admin) do not apply. Because the deployer is the operator, the same broadcast
+///         also sends the three operator calls the fork wrapper sends by impersonation:
+///         A.setSafeFactory(F) (skipped when A already names F), jusd.approve(B, 100,000 jUSD)
+///         and ctf.setApprovalForAll(B, true). The no-operator-signature rule exists because the
+///         fork shares Sepolia's chain id; a 313370 signature can't be replayed on Sepolia
+///         (EIP-155), so it has nothing to protect there.
+///
 ///         Dry run first (no --broadcast), then:
 ///           forge script script/DeploySmartWallets.s.sol --rpc-url http://127.0.0.1:8545 --broadcast
 ///         Output labels (one per line, in both modes): "VerexCTFExchange: 0x…",
@@ -53,6 +73,10 @@ interface IExchangeA {
 contract DeploySmartWallets is Script {
     uint256 internal constant SEPOLIA_CHAIN_ID = 11155111;
     uint256 internal constant ANVIL_CHAIN_ID = 31337;
+    /// The Jayverse devnet (spec §9). Remote and public, but disposable and faucet-funded.
+    uint256 internal constant DEVNET_CHAIN_ID = 313370;
+    /// seed.ts OPERATOR_JUSD_BUFFER: the operator's jUSD approval to an exchange (MM bids pull it).
+    uint256 internal constant OPERATOR_JUSD_APPROVAL = 100_000e6;
 
     struct Inputs {
         address jusd;
@@ -72,8 +96,13 @@ contract DeploySmartWallets is Script {
 
         uint256 deployerKey = vm.envUint("VEREX_DEPLOYER_KEY");
         address deployer = vm.addr(deployerKey);
-        require(deployer != p.operator, "VEREX_DEPLOYER_KEY must be a fresh key, not the operator's");
-        require(!IExchangeA(p.exchangeA).isAdmin(deployer), "VEREX_DEPLOYER_KEY must not be an exchange A admin");
+        bool devnet = block.chainid == DEVNET_CHAIN_ID;
+        if (devnet) {
+            require(deployer == p.operator, "devnet (313370): VEREX_DEPLOYER_KEY must be the operator's key (spec 9 D2)");
+        } else {
+            require(deployer != p.operator, "VEREX_DEPLOYER_KEY must be a fresh key, not the operator's");
+            require(!IExchangeA(p.exchangeA).isAdmin(deployer), "VEREX_DEPLOYER_KEY must not be an exchange A admin");
+        }
         if (reuseFactory) {
             require(
                 VerexSafeFactory(p.existingFactory).admin() == deployer,
@@ -100,10 +129,18 @@ contract DeploySmartWallets is Script {
         b.setSafeFactory(address(f));
         b.addAdmin(p.operator);
         b.addOperator(p.operator);
+        // 5. Devnet only: the deployer is the operator, so it sends the operator wiring itself.
+        if (devnet) {
+            IExchangeA a = IExchangeA(p.exchangeA);
+            if (a.getSafeFactory() != address(f)) a.setSafeFactory(address(f));
+            IOperatorAllowances(p.jusd).approve(address(b), OPERATOR_JUSD_APPROVAL);
+            IOperatorAllowances(p.ctf).setApprovalForAll(address(b), true);
+        }
 
         vm.stopBroadcast();
 
         _postflight(p, b, sa, f, deployer);
+        if (devnet) _postflightDevnet(p, b, f);
 
         exchangeB = address(b);
         approvals = address(sa);
@@ -116,6 +153,12 @@ contract DeploySmartWallets is Script {
         console2.log("VerexCTFExchange:", exchangeB);
         console2.log("SafeApprovals:", approvals);
         console2.log("VerexSafeFactory:", factory);
+        if (devnet) {
+            console2.log("Operator wiring sent in this broadcast (devnet: deployer == operator):");
+            console2.log("  A.setSafeFactory(F), jusd.approve(B, 100,000 jUSD), ctf.setApprovalForAll(B, true)");
+            if (reuseFactory) console2.log("Existing Safes approve only the old B: each needs an owner-signed MultiSend SafeTx.");
+            return (exchangeB, approvals, factory);
+        }
         console2.log("Still to send as the operator (by impersonation, not signed):");
         if (reuseFactory) {
             console2.log("  jusd.approve(B, amount), ctf.setApprovalForAll(B, true)");
@@ -143,10 +186,11 @@ contract DeploySmartWallets is Script {
 
     function _preflight(Inputs memory p) internal {
         require(
-            block.chainid == SEPOLIA_CHAIN_ID || block.chainid == ANVIL_CHAIN_ID,
-            "chain id must be 11155111 (local Sepolia fork) or 31337"
+            block.chainid == SEPOLIA_CHAIN_ID || block.chainid == ANVIL_CHAIN_ID || block.chainid == DEVNET_CHAIN_ID,
+            "chain id must be 11155111 (local Sepolia fork), 31337 or 313370 (Jayverse devnet)"
         );
-        // Fork guard (T16): on 11155111 the node must be anvil, never real Sepolia.
+        // Fork guard (T16): on 11155111 the node must be anvil, never real Sepolia. 313370 needs no
+        // such check: the real devnet is a legitimate target (scripts/devnet-redeploy.sh guards it).
         if (block.chainid == SEPOLIA_CHAIN_ID) {
             require(_isAnvil(), "web3_clientVersion is not anvil/: refusing to deploy on a real chain");
         }
@@ -189,6 +233,16 @@ contract DeploySmartWallets is Script {
         require(f.masterCopy() == p.masterCopy, "factory masterCopy");
         require(f.admin() == deployer, "F admin");
         require(f.computeProxyAddress(p.operator) == b.getSafeAddress(p.operator), "Safe address derivation");
+    }
+
+    /// @dev The operator wiring the devnet path sends (A's factory, the operator's approvals to B).
+    function _postflightDevnet(Inputs memory p, VerexCTFExchange b, VerexSafeFactory f) internal view {
+        require(IExchangeA(p.exchangeA).getSafeFactory() == address(f), "A.getSafeFactory() != F");
+        require(
+            IOperatorAllowances(p.jusd).allowance(p.operator, address(b)) >= OPERATOR_JUSD_APPROVAL,
+            "operator jUSD allowance to B"
+        );
+        require(IOperatorAllowances(p.ctf).isApprovedForAll(p.operator, address(b)), "operator CTF approval for B");
     }
 
     function _requireCode(address target, string memory message) internal view {

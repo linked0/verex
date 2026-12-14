@@ -321,3 +321,142 @@ REST release is what takes effect, but the checked-in file should mirror it.
   (~$40-65/mo → ~$1-2/mo; storage/images/secrets kept). `./scripts/staging-up.sh`
   reverses it (~2 min). Never half-down it — a throttled API with a live DB drains
   the MM books (2026-07-29 prod incident).
+
+## 11. Devnet (313370) redeploy
+
+Production (`verex-api-prod`, `verex.jaylabs.xyz`) runs on the Jayverse devnet, chain
+`313370` (RPC `https://devnet.jaylabs.xyz/rpc`), a resettable fork of Sepolia. A reset wipes
+every contract Verex deployed there. Sepolia's own contracts survive it: the Jayverse jUSD
+`0x3090…19a6`, Safe 1.3.0, the 7702 DeleGator and DelegationManager, EntryPoint v0.7.
+`scripts/devnet-redeploy.sh` puts Verex back (spec `docs/tasks/details/dec-02-smart-wallets-spec.md`
+§9, P3-DEPLOY): a new ConditionalTokens + exchange A on the Jayverse jUSD, then exchange B,
+SafeApprovals and the VerexSafeFactory F, all deployed and administered by the **prod operator**
+`0x6346…04b5` (§9 D2; the critical rule at the top of this runbook).
+
+> **The real run needs jay's go.** §11.1–§11.3 are read-only or local. From §11.4 on, the
+> commands send real devnet transactions with the prod operator key, and §11.6 wipes and reseeds
+> production's database.
+
+### 11.1 When: detect a reset
+
+```bash
+for k in jusd ctf exchange exchange1271 safeFactory; do
+  a=$(jq -r ".devnet.$k // empty" packages/contracts/deployments.json)
+  [ -n "$a" ] && echo "$k $a $(cast codesize "$a" --rpc-url https://devnet.jaylabs.xyz/rpc)"
+done
+```
+
+`0` at `exchange` means the devnet was reset: redeploy. (`jusd` keeps its code when the entry
+already names the Jayverse jUSD.) The script checks the same thing and refuses to deploy over a
+recorded exchange that still has code, unless `--force`.
+
+### 11.2 Before you start
+
+- `foundry`, `jq`, `node`, `gcloud`, and `pnpm install` at the repo root (the script derives the
+  operator's address with viem, so the key never goes on a command line).
+- `./scripts/devnet-redeploy.sh --self-test`: offline checks of the operator guard.
+- The operator key is shared with `verex-api-prod`. With no contract code there is nothing for it
+  to send, but if the operator has a pending transaction the script refuses. If in doubt, park
+  production first (`./scripts/prod-down.sh`) and bring it back with `./scripts/prod-up.sh` before
+  §11.6, because `deploy.sh`'s migrate needs the database running.
+
+### 11.3 Rehearse on a local fork (nothing reaches 313370)
+
+Use a throwaway key, never the prod key: a transaction signed for chain 313370 on the fork is
+just as valid on the real devnet.
+
+```bash
+anvil --fork-url https://devnet.jaylabs.xyz/rpc --port 8546 --chain-id 313370 &   # note its pid
+cast wallet new                                   # throwaway address + key
+cast rpc anvil_setBalance <throwaway address> 0x56BC75E2D63100000 --rpc-url http://127.0.0.1:8546   # 100 ETH
+VEREX_OPERATOR_KEY=<throwaway key> ./scripts/devnet-redeploy.sh --rpc http://127.0.0.1:8546 --no-record --dry-run
+VEREX_OPERATOR_KEY=<throwaway key> ./scripts/devnet-redeploy.sh --rpc http://127.0.0.1:8546 --no-record
+kill <anvil pid>
+```
+
+On a loopback RPC the operator may be any key except the staging operator `0xABDB…6d8B`, which is
+refused everywhere (§9 D2). `--no-record` leaves `deployments.json` alone. A good run ends with
+every step-5 check ✓ and the address summary (2026-12-14 rehearsal: about 3 s).
+
+### 11.4 The redeploy (jay's go)
+
+Fund the operator if it holds under 0.2 ETH (`MIN_OPERATOR_ETH`). The devnet faucet gives
+10 ETH per address per day:
+
+```bash
+curl -X POST https://devnet.jaylabs.xyz/faucet -H 'content-type: application/json' \
+  -d '{"address":"0x6346dCD73421e7D6CA9A47e3e8abA07c6f0704b5"}'
+```
+
+Then a dry run (guards plus forge's simulation of DeployCTF) and the real run. The key goes from
+Secret Manager straight into that one command's environment:
+
+```bash
+VEREX_OPERATOR_KEY="$(gcloud secrets versions access latest --secret=verex-operator-key-verex_prod --project verex-499205)" \
+  ./scripts/devnet-redeploy.sh --rpc https://devnet.jaylabs.xyz/rpc --dry-run
+VEREX_OPERATOR_KEY="$(gcloud secrets versions access latest --secret=verex-operator-key-verex_prod --project verex-499205)" \
+  ./scripts/devnet-redeploy.sh --rpc https://devnet.jaylabs.xyz/rpc
+```
+
+On a remote RPC it refuses any operator but `EXPECTED_OPERATOR` (default the prod operator), and
+the staging operator always. It records both halves in `packages/contracts/deployments.json` under
+`devnet` (`save-deployment devnet`, then `save-deployment devnet --smart-wallets`, which adds
+`exchange1271`, `safeApprovals` and `safeFactory`), reads every address and wire back from the
+chain, and prints the summary. **Review the diff and commit `deployments.json`.**
+
+If step 3 fails after step 1 succeeded, run the script again: it starts over with a new backbone,
+which costs nothing on the devnet.
+
+### 11.5 The relayer key
+
+The relayer (gasless setup, redeem, Safe transactions) signs with its own fresh key; the API
+refuses the operator's (spec T17). Create it straight into Secret Manager, so it is never shown,
+then fund it from the faucet:
+
+```bash
+cast wallet new --json | jq -j '.[0].private_key' \
+  | gcloud secrets create verex-relayer-key-verex_prod --replication-policy=automatic --data-file=- --project verex-499205
+RELAYER=$(cast wallet address "$(gcloud secrets versions access latest --secret=verex-relayer-key-verex_prod --project verex-499205)")
+curl -X POST https://devnet.jaylabs.xyz/faucet -H 'content-type: application/json' -d "{\"address\":\"$RELAYER\"}"
+```
+
+### 11.6 Reseed production and deploy
+
+Confirm `scripts/deploy.env.prod` has `VEREX_CHAIN_ID=313370` and `DEPLOY_TARGET=devnet` (§6;
+production has run on the devnet since 2026-09-15). A new backbone means a first run (§10): a
+real seed, **no `SKIP_SEED`**.
+
+```bash
+./scripts/deploy-prod.sh        # deploy.sh with scripts/deploy.env.prod
+```
+
+The seed reads the committed `devnet` entry and checks code at every address in it, wipes the
+market tables and `ChainConfig`, recreates the markets on the new CTF (each registered on exchange
+A and on B), and writes `ChainConfig`: `jusdAddr`/`ctfAddr`/`exchangeAddr`, plus `exchange1271Addr`,
+`safeFactoryAddr` and `safeApprovalsAddr`. `activeExchange` stays `legacy` and `paymasterAddr`
+stays null: no 4337 on the devnet (§9 D10). The demo wallets each hold about 0.01 ETH of devnet gas
+for their approvals; faucet them if a seed approval runs out.
+
+Then the relayer settings. **`deploy.sh` does not pass these yet**, and its `--set-env-vars` /
+`--set-secrets` replace the whole set on every run, so set them after each `deploy-prod.sh` until
+it does:
+
+```bash
+RUN_SA="$(gcloud projects describe verex-499205 --format='value(projectNumber)')-compute@developer.gserviceaccount.com"
+gcloud secrets add-iam-policy-binding verex-relayer-key-verex_prod --project verex-499205 \
+  --member="serviceAccount:$RUN_SA" --role=roles/secretmanager.secretAccessor
+gcloud run services update verex-api-prod --region asia-northeast3 --project verex-499205 \
+  --update-secrets VEREX_RELAYER_KEY=verex-relayer-key-verex_prod:latest \
+  --update-env-vars VEREX_RELAYER_ON_DEVNET=1,VEREX_WEB_ORIGINS=https://verex.jaylabs.xyz
+```
+
+`VEREX_RELAYER_ON_DEVNET=1` lets the relayer run on 313370 at all; `VEREX_WEB_ORIGINS` is the
+CORS allowlist on `/relayer/*` and `/aa/*` (§9 D4). For more than one origin, use gcloud's
+delimiter syntax (`--update-env-vars '^|^VEREX_WEB_ORIGINS=https://a,https://b'`).
+
+### 11.7 Verify
+
+- `curl <api-url>/config`: chain `313370`, the new addresses, and `preflight.ok: true`.
+- Done when (spec §9): a fresh Verex wallet with 0 ETH sets up, trades and redeems on the devnet.
+- Later deploys of the same backbone: `SKIP_SEED=1 ./scripts/deploy-prod.sh`, then the §11.6
+  `gcloud run services update` again.
