@@ -69,12 +69,17 @@ import { revertDetail } from "./revert";
 // (spec §8 item 4); its routes are mounted below with registerRelayerRoutes.
 import { registerRelayerRoutes, relayerSummary } from "./relayer";
 import { walletChainInfo } from "./wallet-chain";
+import { registerPreflightGate, tradingPreflight } from "./preflight";
 import { notifyTelegram } from "./telegram-notify";
 
 const app = Fastify({ logger: true });
 
 // The web frontend runs on a different origin, so allow cross-origin reads.
 app.register(cors, { origin: true });
+
+// P3: POST /orders, /trade and /relayer/* answer 503 while the contracts they
+// would call have no code on this chain (preflight.ts; cached ~60 s).
+registerPreflightGate(app);
 
 app.get("/health", async () => ({ status: "ok" }));
 
@@ -142,6 +147,10 @@ async function smartWalletConfig(chain: ChainCtx) {
 app.get("/config", async () => {
   try {
     const chain = await loadChain();
+    // P3: does every contract trading needs have code here? Cached ~60 s
+    // (preflight.ts), so /config costs no RPC round per request. Null without
+    // a chain (chain id 0).
+    const preflight = chain.chainId !== 0 ? await tradingPreflight(chain) : null;
     return {
       chainId: chain.chainId,
       // The EIP-712 `verifyingContract` for order signing. An external maker
@@ -156,7 +165,11 @@ app.get("/config", async () => {
       // 참여자 패널(rabbit 콘솔)이 operator 잔고를 보여주려면 주소가 필요하다
       // (jay, 2026-09-02). 주소는 비밀이 아니다 — 모든 시드 tx 의 서명자로 이미 공개다.
       operator: chain.operator,
-      tradingEnabled: chain.chainId !== 0,
+      // Off while the preflight finds a contract without code: prod's devnet
+      // can be reset under it (spec §9.0), and an order against an empty
+      // address can never settle. `preflight.missing` says which.
+      tradingEnabled: chain.chainId !== 0 && preflight !== null && preflight.ok,
+      preflight,
       umaAvailable: Boolean(chain.umaAdapterAddr),
       umaAdapter: chain.umaAdapterAddr,
       // True when the oracle is the demo mock whose DVM is a demo-wallet
@@ -176,6 +189,7 @@ app.get("/config", async () => {
       jusd: null,
       operator: null,
       tradingEnabled: false,
+      preflight: null,
       umaAvailable: false,
       umaAdapter: null,
       umaOracleMock: false,
