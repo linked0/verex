@@ -17,7 +17,7 @@ import { SmartAccountBadge } from "@/components/SmartAccountBadge";
 import { VerexWalletMenu } from "@/components/VerexWalletMenu";
 import type { MessageKey } from "@/lib/i18n";
 import { TRADE_FROM_MODES, isTradeFrom, type TradeFrom } from "@/lib/trading-account";
-import { KNOWN_WALLETS, METAMASK_RDNS, shortAddress } from "@/lib/wallets";
+import { KNOWN_WALLETS, shortAddress } from "@/lib/wallets";
 
 const EXTERNAL_PREFIX = "ext:";
 /// The Verex wallet (browser key), under "Your wallets".
@@ -65,10 +65,11 @@ export function SiteNav() {
     return () => clearTimeout(timer);
   }, [walletError, clearWalletError]);
 
-  // "Your wallets": MetaMask always (as "install" when it never announced),
-  // Jayverse Wallet only once its extension announces itself.
+  // "Your wallets": MetaMask and Coinbase Wallet always (as "install" when they
+  // never announced — any wallet with an install link), Jayverse Wallet only
+  // once its extension announces itself.
   const externalOptions = KNOWN_WALLETS.filter(
-    (w) => w.rdns === METAMASK_RDNS || wallets.some((a) => a.info.rdns === w.rdns),
+    (w) => w.installUrl || wallets.some((a) => a.info.rdns === w.rdns),
   ).map((w) => {
     const announced = wallets.some((a) => a.info.rdns === w.rdns);
     const active = wallet.kind === "external" && wallet.rdns === w.rdns ? wallet.address : null;
