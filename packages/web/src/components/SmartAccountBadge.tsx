@@ -79,6 +79,9 @@ export function SmartAccountBadge() {
     ...(tradingAccount
       ? [`${t("wallet.tradingAccount")}: ${tradingAccount.address}`, `${t("wallet.owner")}: ${tradingAccount.owner}`]
       : [`${t("wallet.owner")}: ${owner.address}`]),
+    // A 7702 account is turned off in the wallet, not here: only the wallet can sign
+    // the authorization that clears it (Jayverse Wallet popup, or MetaMask's settings).
+    ...(kind === "7702" && !notSetUp ? ["", t("wallet.smartOffHint")] : []),
   ].join("\n");
   const muted = reading || notSetUp;
 
