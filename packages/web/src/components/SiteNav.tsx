@@ -90,8 +90,8 @@ export function SiteNav() {
     return { ...w, announced, label, short };
   });
 
-  // The Verex wallet: only while the API runs on a local node
-  // (`/config.localWalletAllowed`), or while a saved one is being restored.
+  // The Verex wallet: only while the API allows it (`/config.localWalletAllowed`:
+  // the local fork, and the devnet since P3), or while a saved one is being restored.
   const localActive = wallet.kind === "local" ? wallet.address : null;
   const localShown = localActive ?? localWalletAddress;
   const localOption =

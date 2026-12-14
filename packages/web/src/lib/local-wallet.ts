@@ -4,9 +4,10 @@
 //
 // Testnet only, by design:
 //  · the key sits in plain localStorage under `verex-local-key` — no
-//    passphrase, because the option exists only on the local fork;
+//    passphrase, because the option exists only on test networks (the local
+//    fork, and the disposable, faucet-funded devnet since P3: spec §9 D11);
 //  · the picker offers it only while `/config.localWalletAllowed` (the API
-//    sets that from IS_LOCAL_NODE);
+//    sets that on a loopback node and, since P3, on the devnet);
 //  · **the key never goes to the API.** Nothing in this module talks to the
 //    network. The key leaves storage only to sign (lib/wallet-signing.ts) or
 //    to be shown, copied or downloaded by its owner (VerexWalletMenu).
