@@ -666,6 +666,11 @@ export type ApiConfig = {
   relayer?: { address: string; enabled: boolean; dailyBudgetLeftWei: string } | null;
   /// The Verex wallet (a browser-held key) is offered only when this is true.
   localWalletAllowed?: boolean;
+  /// The API's check that this chain's contracts have code (spec dec-02 §9,
+  /// P3-API). `ok: false` turns `tradingEnabled` off and names what is
+  /// missing. Absent from an API from before P3 and null when the check
+  /// didn't run: read it through lib/preflight.ts (`tradingPause`).
+  preflight?: { ok: boolean; missing: { name: string; address: string }[] } | null;
 };
 
 export async function getConfig(): Promise<ApiConfig> {
@@ -691,6 +696,7 @@ export async function getConfig(): Promise<ApiConfig> {
       aa: null,
       relayer: null,
       localWalletAllowed: false,
+      preflight: null,
     };
   }
 }

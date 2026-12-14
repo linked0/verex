@@ -556,11 +556,11 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
     };
   }, [restoring, wallets, discoveryDone, fallBackToDemo, selectExternal]);
 
-  // The Verex wallet exists only while the API allows it (a local node). A
-  // saved one is confirmed once /config answers: still allowed, and the key
-  // still in this browser. If the API stops allowing it, step off it — but
-  // only on a live answer that says so, never on a failed fetch (which is
-  // never stored; checked again here so it can't creep back).
+  // The Verex wallet exists only while the API allows it (the local fork, and
+  // the devnet since P3). A saved one is confirmed once /config answers: still
+  // allowed, and the key still in this browser. If the API stops allowing it,
+  // step off it — but only on a live answer that says so, never on a failed
+  // fetch (which is never stored; checked again here so it can't creep back).
   React.useEffect(() => {
     if (wallet.kind !== "local" || !isLiveConfig(config)) return;
     if (!smartConfig.localWalletAllowed) {

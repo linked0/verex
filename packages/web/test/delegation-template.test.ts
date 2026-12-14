@@ -2,9 +2,10 @@
 // spec dec-02 WP11): the Verex wallet's key signs only Verex's pinned
 // delegation templates — a tampered spender, target, delegate or collateral
 // is refused before the key is touched — and only 7702 authorizations for the
-// Sepolia fork (never chainId 0) to Verex's DeleGator. Also: the EIP-5792
-// probe, the provider's one-batch setup (P1) and its fallback, the relayed
-// setup and redeem (P2), and the stored redeem delegation.
+// Sepolia fork or the Jayverse devnet (never chainId 0) to Verex's DeleGator.
+// Also: the EIP-5792 probe, the provider's one-batch setup (P1) and its
+// fallback, the relayed setup and redeem (P2), and the stored redeem
+// delegation.
 //
 // The web has no test runner of its own; borrow the API's tsx:
 //   cd packages/web && ../api/node_modules/.bin/tsx --test test/delegation-template.test.ts
@@ -34,6 +35,7 @@ import { generatePrivateKey, privateKeyToAccount, type PrivateKeyAccount } from 
 import { recoverAuthorizationAddress } from "viem/utils";
 import {
   DELEGATOR_7702,
+  JAYVERSE_DEVNET_ID,
   allowedCalldataCaveat,
   allowedTargetsCaveat,
   buildTemplate,
@@ -51,6 +53,7 @@ import type { ApiConfig } from "../src/lib/api";
 import {
   DelegationRefusedError,
   SEPOLIA_FORK_CHAIN_ID,
+  SMART_ACCOUNT_CHAIN_IDS,
   approvalCalls,
   atomicCapability,
   ensureRedeemDelegation,
@@ -230,6 +233,33 @@ test("the upgrade authorization: never chainId 0, only the fork, only Verex's De
   assert.equal(auth.nonce, 7);
   assert.equal(getAddress(auth.address), DELEGATOR_7702);
   assert.equal(await recoverAuthorizationAddress({ authorization: auth }), U.address);
+});
+
+test("the Jayverse devnet is a smart-account chain too (spec §9 D11): it signs there, and still nowhere else", async () => {
+  // The devnet forks Sepolia, so the DeleGator and DelegationManager are the same contracts at the same addresses.
+  assert.deepEqual(SMART_ACCOUNT_CHAIN_IDS, [SEPOLIA_FORK_CHAIN_ID, JAYVERSE_DEVNET_ID]);
+  const pc = { getTransactionCount: async () => 0 } as unknown as PublicClient;
+  const auth = await signUpgradeAuthorization({ account: U, publicClient: pc, chainId: JAYVERSE_DEVNET_ID });
+  assert.equal(auth.chainId, JAYVERSE_DEVNET_ID);
+  assert.equal(await recoverAuthorizationAddress({ authorization: auth }), U.address);
+  for (const kind of ["jusdApprove", "ctfApprove", "redeem"] as const) {
+    const signed = await signPinnedDelegation({ account: U, delegation: buildTemplate(kind, PARAMS), kind, params: PARAMS, chainId: JAYVERSE_DEVNET_ID });
+    const signer = await recoverTypedDataAddress({ ...delegationTypedData(signed, JAYVERSE_DEVNET_ID), signature: signed.signature });
+    assert.equal(signer, U.address, kind);
+    // Signed for the devnet, it is not a fork signature.
+    assert.notEqual(await recoversTo(signed), U.address, kind);
+  }
+  // Plain anvil (31337), real chains and 0 stay refused, before the key is touched.
+  for (const chainId of [31337, 1, 84532]) {
+    const key = countingKey();
+    await assert.rejects(
+      signPinnedDelegation({ account: key.account, delegation: buildTemplate("jusdApprove", PARAMS), kind: "jusdApprove", params: PARAMS, chainId }),
+      /only for chain 11155111 or 313370/,
+    );
+    await assert.rejects(signUpgradeAuthorization({ account: U, publicClient: pc, chainId }), /only for chain 11155111 or 313370/);
+    assert.equal(key.signed(), 0);
+  }
+  await assert.rejects(signUpgradeAuthorization({ account: U, publicClient: pc, chainId: 0 }), /chainId 0 is valid on every chain/);
 });
 
 // ── EIP-5792 ────────────────────────────────────────────────────────────────
