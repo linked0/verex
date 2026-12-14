@@ -437,26 +437,25 @@ A and on B), and writes `ChainConfig`: `jusdAddr`/`ctfAddr`/`exchangeAddr`, plus
 stays null: no 4337 on the devnet (§9 D10). The demo wallets each hold about 0.01 ETH of devnet gas
 for their approvals; faucet them if a seed approval runs out.
 
-Then the relayer settings. **`deploy.sh` does not pass these yet**, and its `--set-env-vars` /
-`--set-secrets` replace the whole set on every run, so set them after each `deploy-prod.sh` until
-it does:
+Then the relayer settings. `deploy.sh` sets them on every run, so nothing is set by hand:
+
+- when `verex-relayer-key-<db>` exists (§11.5), it grants the run service account access and
+  passes it as `VEREX_RELAYER_KEY`;
+- on chain 313370 it adds `VEREX_RELAYER_ON_DEVNET=1`, without which the relayer refuses any
+  non-loopback node;
+- `VEREX_WEB_ORIGINS`, the CORS allowlist on `/relayer/*` and `/aa/*` (§9 D4), becomes
+  `https://$DOMAIN` plus the web service's `run.app` URL. A first deploy with no `DOMAIN` adds the
+  web URL once the web service exists.
+
+Check after the deploy:
 
 ```bash
-RUN_SA="$(gcloud projects describe verex-499205 --format='value(projectNumber)')-compute@developer.gserviceaccount.com"
-gcloud secrets add-iam-policy-binding verex-relayer-key-verex_prod --project verex-499205 \
-  --member="serviceAccount:$RUN_SA" --role=roles/secretmanager.secretAccessor
-gcloud run services update verex-api-prod --region asia-northeast3 --project verex-499205 \
-  --update-secrets VEREX_RELAYER_KEY=verex-relayer-key-verex_prod:latest \
-  --update-env-vars VEREX_RELAYER_ON_DEVNET=1,VEREX_WEB_ORIGINS=https://verex.jaylabs.xyz
+gcloud run services describe verex-api-prod --region asia-northeast3 --project verex-499205 \
+  --format='value(spec.template.spec.containers[0].env)' | tr ';' '\n' | grep -E 'RELAYER|WEB_ORIGINS'
 ```
-
-`VEREX_RELAYER_ON_DEVNET=1` lets the relayer run on 313370 at all; `VEREX_WEB_ORIGINS` is the
-CORS allowlist on `/relayer/*` and `/aa/*` (§9 D4). For more than one origin, use gcloud's
-delimiter syntax (`--update-env-vars '^|^VEREX_WEB_ORIGINS=https://a,https://b'`).
 
 ### 11.7 Verify
 
 - `curl <api-url>/config`: chain `313370`, the new addresses, and `preflight.ok: true`.
 - Done when (spec §9): a fresh Verex wallet with 0 ETH sets up, trades and redeems on the devnet.
-- Later deploys of the same backbone: `SKIP_SEED=1 ./scripts/deploy-prod.sh`, then the §11.6
-  `gcloud run services update` again.
+- Later deploys of the same backbone: `SKIP_SEED=1 ./scripts/deploy-prod.sh`.
