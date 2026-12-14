@@ -70,6 +70,7 @@ import { registerRelayerRoutes, relayerSummary } from "./relayer";
 import { walletChainInfo } from "./wallet-chain";
 import { registerPreflightGate, tradingPreflight } from "./preflight";
 import { registerCors } from "./cors-policy";
+import { categoryWhere, groupListWhere, marketListWhere } from "./market-visibility";
 import { notifyTelegram } from "./telegram-notify";
 
 const app = Fastify({ logger: true });
@@ -210,10 +211,12 @@ app.get("/config", async () => {
   }
 });
 
-// Distinct categories — used by the web nav tabs.
+// Distinct categories — used by the web nav tabs. e2e-sw-* test markets
+// don't count (market-visibility.ts).
 app.get("/categories", async () => {
   const rows = await prisma.market.findMany({
     distinct: ["category"],
+    where: categoryWhere(),
     select: { category: true },
     orderBy: { category: "asc" },
   });
@@ -223,15 +226,12 @@ app.get("/categories", async () => {
 // List markets, highest-volume first; optional ?category= and ?q= filters.
 // With ?q= the group MEMBERS match too (searching "Judge" should find the
 // Derby market); without it members stay hidden — the homepage shows the
-// group card instead.
+// group card instead. e2e-sw-* test markets never list (market-visibility.ts);
+// GET /markets/:slug still finds them.
 app.get("/markets", async (req) => {
   const { category, q } = req.query as { category?: string; q?: string };
   const markets = await prisma.market.findMany({
-    where: {
-      ...(q ? {} : { groupId: null }),
-      ...(category ? { category } : {}),
-      ...(q ? { title: { contains: q, mode: "insensitive" as const } } : {}),
-    },
+    where: marketListWhere({ category, q }),
     orderBy: { volume: "desc" },
     include: {
       outcomes: { orderBy: { sortOrder: "asc" } },
@@ -242,14 +242,11 @@ app.get("/markets", async (req) => {
 });
 
 // List market groups (homepage cards): members summarized by probability.
+// CREATING and e2e-sw-* test groups stay hidden (market-visibility.ts).
 app.get("/market-groups", async (req) => {
   const { category, q } = req.query as { category?: string; q?: string };
   const groups = await prisma.marketGroup.findMany({
-    where: {
-      status: { in: ["OPEN", "RESOLVED"] }, // CREATING stays hidden
-      ...(category ? { category } : {}),
-      ...(q ? { title: { contains: q, mode: "insensitive" as const } } : {}),
-    },
+    where: groupListWhere({ category, q }),
     include: {
       markets: {
         orderBy: { sortOrder: "asc" },
