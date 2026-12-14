@@ -1,7 +1,8 @@
 // Relayer policy: the pure half of the relayer (dec-02-smart-wallets-spec.md
 // T10, §2.6, §4 "Relayer abuse").
 //
-//   - checkRate / budgetLeft: the per-subject rate limit and the rolling
+//   - checkRate / checkSubjectDaily / budgetLeft: the per-subject rate limit,
+//     the per-subject rolling 24-hour cap on sponsored actions and the rolling
 //     24-hour gas budget, computed from RelayerSpend rows the caller loaded;
 //   - the shared decoders for the inner calls a relayed action may make
 //     (jUSD approve/transfer, CTF setApprovalForAll/redeemPositions);
@@ -64,6 +65,11 @@ export class RelayError extends Error {
 export interface RelayerLimits {
   /// Relayed actions per subject (owner EOA) per rolling minute.
   ratePerMin: number;
+  /// Sponsored actions (relayed transactions and paymaster sponsorships) per
+  /// subject per rolling 24 hours (P3, D4). The per-minute rate alone lets one
+  /// owner take 8,640 a day; this keeps any single owner to a small slice of
+  /// the shared budget before the relayer goes public on the devnet.
+  subjectDaily: number;
   /// Rolling 24-hour gas budget across every subject, in wei.
   dailyGasWei: bigint;
   /// New accounts the relayer and the paymaster may onboard per rolling hour,
@@ -74,6 +80,7 @@ export interface RelayerLimits {
 }
 
 export const DEFAULT_RATE_PER_MIN = 6;
+export const DEFAULT_SUBJECT_DAILY = 30;
 export const DEFAULT_DAILY_GAS_WEI = 10n ** 18n;
 export const DEFAULT_ONBOARD_PER_HOUR = 20;
 
@@ -83,14 +90,16 @@ function positiveInt(raw: string | undefined, fallback: number): number {
   return Number.isSafeInteger(n) && n > 0 ? n : fallback;
 }
 
-/// VEREX_RELAYER_RATE_PER_MIN (default 6), VEREX_RELAYER_DAILY_GAS_WEI
-/// (default 1 ETH) and VEREX_RELAYER_ONBOARD_PER_HOUR (default 20). A missing
-/// or malformed value falls back to the default.
+/// VEREX_RELAYER_RATE_PER_MIN (default 6), VEREX_RELAYER_SUBJECT_DAILY
+/// (default 30), VEREX_RELAYER_DAILY_GAS_WEI (default 1 ETH) and
+/// VEREX_RELAYER_ONBOARD_PER_HOUR (default 20). A missing or malformed value
+/// falls back to the default.
 export function relayerLimits(env: Record<string, string | undefined> = process.env): RelayerLimits {
   const dailyRaw = env.VEREX_RELAYER_DAILY_GAS_WEI?.trim();
   const daily = dailyRaw && /^\d+$/.test(dailyRaw) ? BigInt(dailyRaw) : null;
   return {
     ratePerMin: positiveInt(env.VEREX_RELAYER_RATE_PER_MIN, DEFAULT_RATE_PER_MIN),
+    subjectDaily: positiveInt(env.VEREX_RELAYER_SUBJECT_DAILY, DEFAULT_SUBJECT_DAILY),
     dailyGasWei: daily !== null && daily > 0n ? daily : DEFAULT_DAILY_GAS_WEI,
     onboardPerHour: positiveInt(env.VEREX_RELAYER_ONBOARD_PER_HOUR, DEFAULT_ONBOARD_PER_HOUR),
   };
@@ -134,11 +143,32 @@ function sameSubject(a: string, b: string): boolean {
 
 export interface RateVerdict {
   ok: boolean;
-  /// Spends by this subject in the last minute.
+  /// Spends by this subject in the window.
   used: number;
   limit: number;
   /// Seconds until the oldest spend in the window ages out (0 when ok).
   retryAfterSec: number;
+}
+
+/// ok while fewer than `limit` spends by `subject` fall in (now − windowMs, now].
+function checkWindow(
+  spends: readonly SpendLike[],
+  subject: string,
+  now: Date | number,
+  limit: number,
+  windowMs: number,
+): RateVerdict {
+  const t = millis(now);
+  const inWindow = spends
+    .filter((s) => sameSubject(s.subject, subject))
+    .map((s) => millis(s.createdAt))
+    .filter((c) => c > t - windowMs && c <= t)
+    .sort((a, b) => a - b);
+  const used = inWindow.length;
+  if (used < limit) return { ok: true, used, limit, retryAfterSec: 0 };
+  // The window frees a slot when the (used − limit + 1)-th oldest ages out.
+  const freesAt = inWindow[used - limit]! + windowMs;
+  return { ok: false, used, limit, retryAfterSec: Math.max(1, Math.ceil((freesAt - t) / 1000)) };
 }
 
 /// Per-subject rate limit over a rolling minute: ok while fewer than
@@ -150,17 +180,46 @@ export function checkRate(
   now: Date | number,
   perMin: number,
 ): RateVerdict {
-  const t = millis(now);
-  const inWindow = spends
-    .filter((s) => sameSubject(s.subject, subject))
-    .map((s) => millis(s.createdAt))
-    .filter((c) => c > t - MINUTE_MS && c <= t)
-    .sort((a, b) => a - b);
-  const used = inWindow.length;
-  if (used < perMin) return { ok: true, used, limit: perMin, retryAfterSec: 0 };
-  // The window frees a slot when the (used − perMin + 1)-th oldest ages out.
-  const freesAt = inWindow[used - perMin]! + MINUTE_MS;
-  return { ok: false, used, limit: perMin, retryAfterSec: Math.max(1, Math.ceil((freesAt - t) / 1000)) };
+  return checkWindow(spends, subject, now, perMin, MINUTE_MS);
+}
+
+/// Per-subject cap over a rolling 24 hours (VEREX_RELAYER_SUBJECT_DAILY): ok
+/// while fewer than `perDay` spends by `subject` fall in (now − 24 h, now].
+/// Same rows and same subject rule as checkRate, so a caller that loaded the
+/// subject's last 24 hours can run both.
+export function checkSubjectDaily(
+  spends: readonly SpendLike[],
+  subject: string,
+  now: Date | number,
+  perDay: number,
+): RateVerdict {
+  return checkWindow(spends, subject, now, perDay, DAY_MS);
+}
+
+/// "45s", "12 min", "3 h 5 min".
+function waitText(sec: number): string {
+  if (sec < 60) return `${sec}s`;
+  const min = Math.ceil(sec / 60);
+  if (min < 60) return `${min} min`;
+  return `${Math.floor(min / 60)} h ${min % 60} min`;
+}
+
+/// Throw rateLimited (429) once `subject` has `perDay` sponsored actions in the
+/// rolling 24 hours (checkSubjectDaily). Runs wherever checkRate does: the
+/// routes' precheck, relaySend before a broadcast, and pm_getPaymasterData.
+export function assertSubjectDaily(
+  spends: readonly SpendLike[],
+  subject: string,
+  now: Date | number,
+  perDay: number,
+): void {
+  const v = checkSubjectDaily(spends, subject, now, perDay);
+  if (!v.ok) {
+    throw new RelayError(
+      "rateLimited",
+      `daily cap: ${v.limit} sponsored actions per owner in 24 hours — try again in ${waitText(v.retryAfterSec)}`,
+    );
+  }
 }
 
 /// What one spend counts against the budget: the real cost once known,

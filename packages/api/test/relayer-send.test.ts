@@ -30,6 +30,7 @@ delete process.env.VEREX_OPERATOR_KEY;
 delete process.env.VEREX_RELAYER_KEY;
 delete process.env.VEREX_DEMO_MNEMONIC;
 process.env.VEREX_RELAYER_RATE_PER_MIN = "6";
+process.env.VEREX_RELAYER_SUBJECT_DAILY = "30";
 process.env.VEREX_RELAYER_DAILY_GAS_WEI = (10n ** 18n).toString(); // 1 ETH
 
 const SUBJECT: Address = privateKeyToAccount(generatePrivateKey()).address;
@@ -197,7 +198,7 @@ test("a fresh send: simulate, check, send, record SENT and job.result.txHash, th
     "job.read", // the resume check: nothing stored
     "node.estimateGas",
     "node.fees",
-    "spends.read", // the subject's last minute (rate limit)
+    "spends.read", // the subject's last 24 hours (rate limit and daily cap)
     "spends.sum", // two aggregates by kind (budget and the kind's share)
     "spends.sum",
     "wallet.send",
@@ -327,6 +328,25 @@ test("the per-subject rate limit is re-checked at send time", async () => {
   // someone else's spends don't count against this subject
   const ok = world({ spends: mine.map((s) => ({ ...s, subject: OTHER })) });
   assert.equal((await relaySend(args(), ok.deps)).txHash, H_NEW);
+});
+
+test("the per-subject daily cap (P3, D4) is re-checked at send time: 30 in 24 hours, though the minute is free", async () => {
+  const now = Date.now();
+  // 30 spends over the last 23 hours, none in the last minute.
+  const mine: SpendLike[] = Array.from({ length: 30 }, (_, i) => ({ subject: SUBJECT, createdAt: now - 120_000 - i * 2_700_000 }));
+  const w = world({ spends: mine });
+  await assert.rejects(relaySend(args(), w.deps), (e: unknown) => {
+    isRelayError("rateLimited")(e);
+    assert.equal((e as RelayError).statusCode, 429);
+    assert.match((e as Error).message, /^daily cap: 30 sponsored actions per owner in 24 hours — try again in \d+ h \d+ min$/);
+    return true;
+  });
+  assert.equal(w.sent.length, 0, "nothing sent");
+  // 29 of them, another subject's 30, or the oldest past 24 hours: it sends.
+  assert.equal((await relaySend(args(), world({ spends: mine.slice(1) }).deps)).txHash, H_NEW);
+  assert.equal((await relaySend(args(), world({ spends: mine.map((x) => ({ ...x, subject: OTHER })) }).deps)).txHash, H_NEW);
+  const aged = mine.map((x, i) => (i === 29 ? { ...x, createdAt: now - 24 * 3_600_000 - 1_000 } : x));
+  assert.equal((await relaySend(args(), world({ spends: aged }).deps)).txHash, H_NEW);
 });
 
 test("a simulation revert is a refusal; an RPC failure during simulation is retryable", async () => {
@@ -512,6 +532,7 @@ test("relayerSummary: two aggregates, no RelayerSpend row loaded; per-kind left"
   const s = await relayerSummary({ relayerSpend: spendTable(spends, calls) } as unknown as RelayStore);
   assert.deepEqual(calls, ["spends.sum", "spends.sum"], "aggregates only: findMany never ran");
   assert.equal(s.spent24hWei, 6n * 10n ** 16n);
+  assert.equal(s.subjectDaily, 30);
   assert.equal(s.dailyBudgetLeftWei, BUDGET - 6n * 10n ** 16n);
   assert.deepEqual(s.kindBudgetLeftWei, {
     "7702": kindBudgetCap(BUDGET, "7702") - 10n ** 16n,
@@ -598,8 +619,38 @@ test("relayPrecheck: the kind's share and the onboarding cap answer before anyth
   await relayPrecheck(SUBJECT, { kind: "7702" }, deps);
   // 20 onboardings in the last hour: the 21st is refused at the route already.
   await assert.rejects(relayPrecheck(SUBJECT, { kind: "7702", onboard: true }, deps), isRelayError("rateLimited"));
-  // Per call: one findMany for the subject's minute (spendTable throws on any
-  // other) and two aggregates.
+  // Per call: one findMany for the subject's last 24 hours (spendTable throws
+  // on any other) and two aggregates.
   assert.deepEqual(calls.filter((c) => c === "spends.read").length, 3);
   assert.deepEqual(calls.filter((c) => c === "spends.sum").length, 6);
+});
+
+test("relayPrecheck: the per-subject daily cap (P3, D4) answers 429 before anything is queued; unsent queued jobs count", async () => {
+  const now = Date.now();
+  const calls: string[] = [];
+  const mine: SpendLike[] = Array.from({ length: 28 }, (_, i) => ({ subject: SUBJECT, kind: "7702", createdAt: now - 120_000 - i * 3_000_000, gasCostWei: 1n }));
+  let queued: { result: unknown }[] = [];
+  const store = {
+    chainJob: { findMany: async () => queued, count: async () => 0 },
+    relayerSpend: spendTable(mine, calls),
+  } as never;
+  const deps = { store, disabledReason: () => null, now: () => now, limits: () => relayerLimits({ VEREX_RELAYER_SUBJECT_DAILY: "30" }) };
+  // 28 sent today: passes. Plus one queued job that already broadcast (its spend row exists): still passes.
+  queued = [{ result: { txHash: H_OLD } }];
+  await relayPrecheck(SUBJECT, { kind: "7702" }, deps);
+  // Plus two queued that haven't broadcast: they count as if sent now, so the 31st is refused.
+  queued = [{ result: null }, { result: { relayStatus: "x" } }];
+  await assert.rejects(relayPrecheck(SUBJECT, { kind: "safe" }, deps), (e: unknown) => {
+    isRelayError("rateLimited")(e);
+    assert.equal((e as RelayError).statusCode, 429);
+    assert.match((e as Error).message, /^daily cap: 30 sponsored actions per owner in 24 hours/);
+    return true;
+  });
+  // Another owner is not affected, and a lower cap from the env applies.
+  await relayPrecheck(OTHER, { kind: "safe" }, deps);
+  queued = [];
+  await assert.rejects(
+    relayPrecheck(SUBJECT, { kind: "7702" }, { ...deps, limits: () => relayerLimits({ VEREX_RELAYER_SUBJECT_DAILY: "28" }) }),
+    /daily cap: 28 sponsored actions/,
+  );
 });

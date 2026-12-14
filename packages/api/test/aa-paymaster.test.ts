@@ -354,7 +354,7 @@ function fakeDeps(over: Partial<AaDeps> & { code?: Record<string, Hex>; resolved
       loads++;
       return signer;
     },
-    limits: () => ({ ratePerMin: 6, dailyGasWei: 10n ** 18n, onboardPerHour: 20, pmPostOpGas: 0n }),
+    limits: () => ({ ratePerMin: 6, subjectDaily: 30, dailyGasWei: 10n ** 18n, onboardPerHour: 20, pmPostOpGas: 0n }),
     ledger,
     ...over,
   };
@@ -614,7 +614,7 @@ test("refused: maxCost over the remaining budget, or over BIGINT_MAX, or gas ove
   await refused(g, await rpcOp({ gas: { maxFeePerGas: BIGINT_MAX, maxPriorityFeePerGas: 1n } }), "rejected", /maxFeePerGas \d+ wei is above the paymaster's cap/);
   await refused(g, await rpcOp({ gas: { callGasLimit: 3_000_000n } }), "rejected", /userOp\.callGasLimit 3000000 is above the cap for a sponsored op \(1000000\)/);
   // Every field at its own cap, plus the largest postOp gas: the sum is over 3M.
-  const fat = fakeDeps({ limits: () => ({ ratePerMin: 6, dailyGasWei: 10n ** 18n, onboardPerHour: 20, pmPostOpGas: MAX_PM_POSTOP_GAS }) });
+  const fat = fakeDeps({ limits: () => ({ ratePerMin: 6, subjectDaily: 30, dailyGasWei: 10n ** 18n, onboardPerHour: 20, pmPostOpGas: MAX_PM_POSTOP_GAS }) });
   await refused(
     fat,
     await rpcOp({ gas: { callGasLimit: MAX_OP_CALL_GAS, verificationGasLimit: MAX_OP_VERIFICATION_GAS, preVerificationGas: MAX_OP_PRE_VERIFICATION_GAS } }),
@@ -710,6 +710,19 @@ test("refused: the shared per-owner rate limit (6 per minute)", async () => {
   // Another owner's spends don't count against this one.
   const g = fakeDeps({ seed: seed.map((s) => ({ ...s, subject: STRANGER })) });
   await pmGetPaymasterData(pmParams(await rpcOp({})), g.deps);
+});
+
+test("refused: the per-owner daily cap (P3, D4): 30 sponsored actions in 24 hours, though the minute rate is free", async () => {
+  // 30 rows spread over the last day, none in the last minute.
+  const seed = Array.from({ length: 30 }, (_, i) => ({ subject: OWNER, createdAt: new Date(NOW - 120_000 - i * 2_800_000), maxCostWei: 1n }));
+  const f = fakeDeps({ seed });
+  await refused(f, await rpcOp({}), "rateLimited", /daily cap: 30 sponsored actions per owner in 24 hours/);
+  // One fewer, or the oldest aged out of the day: sponsored.
+  await pmGetPaymasterData(pmParams(await rpcOp({})), fakeDeps({ seed: seed.slice(1) }).deps);
+  const aged = seed.map((r, i) => (i === 29 ? { ...r, createdAt: new Date(NOW - DAY - 1) } : r));
+  await pmGetPaymasterData(pmParams(await rpcOp({})), fakeDeps({ seed: aged }).deps);
+  // Another owner's day doesn't count against this one.
+  await pmGetPaymasterData(pmParams(await rpcOp({})), fakeDeps({ seed: seed.map((r) => ({ ...r, subject: STRANGER })) }).deps);
 });
 
 test("refused: factory rules (SimpleFactory only, the owner's deploy data, not already deployed; no factory needs code)", async () => {
@@ -980,11 +993,11 @@ test("onboarding: the 21st fresh-owner deploy op within an hour is refused; ops 
   await pmGetPaymasterData(pmParams(late.op, { owner: late.owner }), later.deps);
 });
 
-test("pm_getPaymasterData reads the budget as aggregates and the rate from the owner's last minute only", async () => {
+test("pm_getPaymasterData reads the budget as aggregates, and the rate and daily cap from the owner's own last 24 hours", async () => {
   const f = fakeDeps();
   await pmGetPaymasterData(pmParams(await rpcOp({})), f.deps);
   assert.equal(f.reads.spentSince, 1);
-  assert.deepEqual(f.reads.subjectSpendsMs, [60_000]);
+  assert.deepEqual(f.reads.subjectSpendsMs, [DAY]);
 });
 
 /// A chain whose head the test moves, and a UserOperationEvent index.
@@ -1293,7 +1306,7 @@ function userOpEventLog(hash: Hex, o: { success?: boolean; cost?: bigint; used?:
 async function signedAtHighFees() {
   const signing = fakeDeps({
     feesPerGas: async () => ({ maxFeePerGas: parseGwei("300"), maxPriorityFeePerGas: parseGwei("1") }),
-    limits: () => ({ ratePerMin: 6, dailyGasWei: 10n * 10n ** 18n, onboardPerHour: 20, pmPostOpGas: 0n }),
+    limits: () => ({ ratePerMin: 6, subjectDaily: 30, dailyGasWei: 10n * 10n ** 18n, onboardPerHour: 20, pmPostOpGas: 0n }),
   });
   const s = await sponsoredOp(signing, { gas: { maxFeePerGas: parseGwei("1000"), maxPriorityFeePerGas: parseGwei("1") } });
   return { signing, ...s };
@@ -1578,7 +1591,7 @@ test(
         return { maxFeePerGas: fees.maxFeePerGas, maxPriorityFeePerGas: fees.maxPriorityFeePerGas };
       },
       loadSigner: () => ({ address: pmKey.address, signHash: (h) => pmKey.signMessage({ message: { raw: h } }) }),
-      limits: () => ({ ratePerMin: 6, dailyGasWei: 10n ** 18n, onboardPerHour: 20, pmPostOpGas: 0n }),
+      limits: () => ({ ratePerMin: 6, subjectDaily: 30, dailyGasWei: 10n ** 18n, onboardPerHour: 20, pmPostOpGas: 0n }),
       ledger,
     };
     const r = await pmGetPaymasterData([op, ENTRY_POINT_07, numberToHex(CHAIN_ID), { owner: owner.address }], deps);

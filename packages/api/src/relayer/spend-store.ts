@@ -42,8 +42,10 @@ export async function spendTotalsSince(db: SpendDb, since: Date): Promise<SpendT
   return { total, byKind };
 }
 
-/// `subject`'s spends since `since` (for checkRate). Every writer stores the
-/// subject checksummed (§8 item 19), so this is an exact, indexed match.
+/// `subject`'s spends since `since` (for checkRate and checkSubjectDaily, which
+/// read the last 24 hours: at most VEREX_RELAYER_SUBJECT_DAILY rows plus a few
+/// in flight). Every writer stores the subject checksummed (§8 item 19), so
+/// this is an exact, indexed match.
 export async function subjectSpendsSince(db: SpendDb, subject: string, since: Date): Promise<SpendLike[]> {
   return db.relayerSpend.findMany({
     where: { subject: checksumAddress(subject), createdAt: { gt: since } },
