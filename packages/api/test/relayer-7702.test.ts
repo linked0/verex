@@ -1,7 +1,8 @@
 // Relayer kind "7702" (src/relayer/kind-7702.ts, spec §3 WP11): the checks
 // behind POST /relayer/7702/setup and /redeem — the pinned delegation
-// templates, the 7702 authorization rule (chainId 11155111, never 0; the
-// DeleGator; the user's nonce and signature), the user's code, and the
+// templates, the 7702 authorization rule (the API's chain id — 11155111 on
+// the fork, 313370 on the devnet — never 0; the DeleGator; the user's nonce
+// and signature), the user's code, and the
 // redeem's market. Offline: fresh throwaway viem keys and injected reads; no
 // database, no RPC. Run: `pnpm --filter @verex/api test`.
 import { test } from "node:test";
@@ -378,6 +379,34 @@ test("setup and redeem refuse to run off the Sepolia fork (503 disabled)", async
     return true;
   });
   await assert.rejects(parseRedeemBody({}, { ...CTX, chainId: 1 }), (e: unknown) => e instanceof RelayError && e.code === "disabled");
+});
+
+test("P3: on the Jayverse devnet (313370) setup and redeem run, signed for 313370; a fork signature doesn't carry over", async () => {
+  const DEVNET_ID = 313370;
+  const DEVNET: Kind7702Context = { ...CTX, chainId: DEVNET_ID };
+  const signFor = async (kind: DelegationTemplateKind, chainId: number) => {
+    const d = buildTemplate(kind, PARAMS);
+    return { ...d, signature: await U.signTypedData(delegationTypedData(d, chainId)) };
+  };
+  const devnetDelegations = [await signFor("jusdApprove", DEVNET_ID), await signFor("ctfApprove", DEVNET_ID)];
+  const body = await setupBody({ authorization: await authFor({ chainId: DEVNET_ID }), delegations: devnetDelegations });
+  const checked = await checkSetup(body, DEVNET, reads({ code: undefined, nonce: 0 }));
+  assert.equal(checked.authorization?.chainId, DEVNET_ID);
+  assert.equal(checked.request.to, DELEGATION_MANAGER);
+
+  // The fork's (11155111) authorization or delegations are refused on the devnet, and the other way round.
+  await rejects400(
+    parseSetupBody(await setupBody({ delegations: devnetDelegations }), DEVNET),
+    /authorization chainId must be 313370, not 11155111/,
+  );
+  await rejects400(parseSetupBody(await setupBody({ authorization: await authFor({ chainId: DEVNET_ID }) }), DEVNET), /is signed by 0x[0-9a-fA-F]{40}, not the user/);
+  await rejects400(parseSetupBody(body, CTX), /is signed by 0x[0-9a-fA-F]{40}, not the user/);
+
+  // Redeem: the template signed for 313370 checks out on the devnet.
+  const redeem = wire({ user: U.address, slug: RESOLVED_MARKET.slug, delegation: await signFor("redeem", DEVNET_ID) });
+  const p = await parseRedeemBody(redeem, DEVNET);
+  const r = await checkRedeemOnChain(p, DEVNET, reads({ code: designatorFor(DELEGATOR_7702), market: RESOLVED_MARKET, balances: [5n, 0n] }));
+  assert.equal(r.conditionId, RESOLVED_MARKET.conditionId);
 });
 
 // ── Redeem ──────────────────────────────────────────────────────────────────

@@ -101,6 +101,26 @@ export const IS_LOCAL_NODE = isLoopbackRpc(RPC_URL);
 /// VEREX_OPERATOR_KEY 는 devnet 에서도 따로 지정해야 한다.
 export const IS_JAYVERSE_DEVNET = CHAIN_ID === 313370;
 
+/// 스마트 지갑(7702, Safe, 4337)이 쓰는 MetaMask v1.3.0 delegation framework 와
+/// EntryPoint v0.7 이 이미 배포돼 있는 체인들.
+///
+/// Sepolia 포크(11155111)와 Jayverse devnet(313370) 둘 다 Sepolia 의 포크라서
+/// 표준 컨트랙트가 **같은 주소에** 있다 (2026-12-14, devnet 에서 smartAccount 블록의
+/// 모든 주소를 `cast codesize` 로 읽기 전용 확인). /config 의 `smartAccount` 와 7702
+/// 릴레이가 이 집합을 본다. 4337 은 여기와 별개로 loopback 전용이다 (P3 D10).
+export const SMART_ACCOUNT_CHAIN_IDS: ReadonlySet<number> = new Set([11155111, 313370]);
+
+/// /config.localWalletAllowed: Verex wallet(키를 브라우저에 두는 지갑, spec T9)을
+/// 제안해도 되는가. loopback 노드에서는 늘 그렇고, devnet 에서도 그렇다 (P3 D11) —
+/// devnet 은 일회용이고 faucet 으로 채워지니 브라우저 키가 지킬 만한 것을 들고 있지
+/// 않다. chainId 0(체인 없음)이면 아니다. `node` 는 테스트용.
+export function localWalletAllowed(
+  chainId: number,
+  node: { local: boolean; devnet: boolean } = { local: IS_LOCAL_NODE, devnet: IS_JAYVERSE_DEVNET },
+): boolean {
+  return chainId !== 0 && (node.local || node.devnet);
+}
+
 // Lazy on purpose: throwing here (rather than at module import) means a
 // deploy that never actually calls account(1..9) — e.g. browse-only/
 // DB-only mode — still boots. An import-time throw would take down the
@@ -176,11 +196,26 @@ export function makeWalletClient(index: number): WalletClient {
 // ── Relayer (spec T10, T17, §2.6) ───────────────────────────────────────────
 //
 // The relayer pays the gas for the gasless setups and redeems (7702, Safe,
-// 4337 self-relay). Its key is fresh and fork-only: VEREX_RELAYER_KEY in
-// <repo>/.env, funded with anvil_setBalance by scripts/fund-local.sh. It is
-// never the operator's key, and it only runs against a loopback node — the
-// fork shares chain id 11155111 with real Sepolia, so nothing the relayer
-// signs may be meant for a public chain.
+// 4337 self-relay). Its key is fresh: VEREX_RELAYER_KEY, never the operator's.
+//
+// 어느 노드에서 켜지나 (relayerNodeRefusal):
+//   - loopback 노드(포크 포함): 항상. 키는 <repo>/.env 에 있고
+//     scripts/fund-local.sh 가 anvil_setBalance 로 채운다.
+//   - Jayverse devnet(313370): VEREX_RELAYER_ON_DEVNET=1 일 때만 (P3). 키는 Secret
+//     Manager 에 있고 devnet faucet 이 채운다.
+//   - 그 밖의 원격 체인: 절대 아님.
+//
+// **포크는 되고 실 Sepolia 는 안 되는 이유.** 포크는 실 Sepolia 와 chain id
+// 11155111 을 공유한다. 그래서 포크가 loopback 이라는 사실이 곧 가드다 — 릴레이어가
+// 서명한 것이 공개 체인을 향할 수 없다.
+//
+// **devnet 은 되는 이유.** 313370 은 이 devnet 만의 chain id 다. EIP-155 서명도,
+// EIP-7702 authorization 도 chain id 에 묶이므로, devnet 에서 릴레이어가 서명한
+// 트랜잭션은 Sepolia(11155111)에서 재생될 수 없다. 그리고 devnet 은 언제든 리셋할 수
+// 있는 일회용 체인이고 ETH 는 faucet 이 공짜로 준다 — 키가 새도 잃을 것은 devnet
+// ETH 뿐이다. 다만 공개 RPC 라 누구나 릴레이어 가스를 태우게 할 수 있으므로 기본은
+// 꺼 두고, CORS allowlist 와 소유자별 하루 상한(D4)이 갖춰진 배포에서만 명시적으로
+// 켠다.
 //
 // Never log, echo or return the key. Every message below names the variable
 // only (and never the RPC URL, which can carry a provider API key).
@@ -219,10 +254,25 @@ function operatorAddressOnly(): Address | null {
   return address;
 }
 
-function relayerAccount(): PrivateKeyAccount {
-  if (!IS_LOCAL_NODE) {
-    throw new Error("relayer disabled: VEREX_RPC_URL is not a loopback node (IS_LOCAL_NODE is false)");
+/// 이 노드에서 릴레이어를 켜면 안 되는 이유, 또는 켜도 되면 null (위 섹션 주석).
+/// `node` 는 IS_LOCAL_NODE / IS_JAYVERSE_DEVNET 이고, 테스트가 조합을 바꿔 넣을 수
+/// 있도록 인자로 받는다. VEREX_RELAYER_ON_DEVNET 은 매 호출마다 읽는다.
+export function relayerNodeRefusal(
+  node: { local: boolean; devnet: boolean },
+  env: Record<string, string | undefined> = process.env,
+): string | null {
+  if (node.local) return null;
+  if (node.devnet) {
+    return env.VEREX_RELAYER_ON_DEVNET?.trim() === "1"
+      ? null
+      : "relayer disabled: this is the Jayverse devnet (313370) and VEREX_RELAYER_ON_DEVNET is not 1";
   }
+  return "relayer disabled: VEREX_RPC_URL is not a loopback node (IS_LOCAL_NODE is false) and the chain is not the Jayverse devnet";
+}
+
+function relayerAccount(): PrivateKeyAccount {
+  const refusal = relayerNodeRefusal({ local: IS_LOCAL_NODE, devnet: IS_JAYVERSE_DEVNET });
+  if (refusal) throw new Error(refusal);
   const key = process.env.VEREX_RELAYER_KEY?.trim();
   if (!key) throw new Error("relayer disabled: VEREX_RELAYER_KEY is unset");
   if (!PRIVATE_KEY_RE.test(key)) {
@@ -251,7 +301,8 @@ export function relayerAddress(): Address | null {
 }
 
 /// Wallet client for the RELAY lane. Throws unless this API runs against a
-/// loopback node (IS_LOCAL_NODE) **and** VEREX_RELAYER_KEY holds a well-formed
+/// loopback node (IS_LOCAL_NODE), or the Jayverse devnet with
+/// VEREX_RELAYER_ON_DEVNET=1, **and** VEREX_RELAYER_KEY holds a well-formed
 /// key that isn't the operator's. Simulation, rate limits and the gas budget
 /// are relayer/send.ts's job, not this one's.
 export function relayerWalletClient(): RelayerWalletClient {

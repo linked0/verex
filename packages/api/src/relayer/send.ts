@@ -192,8 +192,8 @@ export interface RelaySendDeps {
 }
 
 export interface RelayerSummary {
-  /// Null while the relayer is off (no key, not a loopback node, or the key is
-  /// the operator's).
+  /// Null while the relayer is off (no key, neither a loopback node nor the
+  /// devnet with VEREX_RELAYER_ON_DEVNET=1, or the key is the operator's).
   address: Address | null;
   /// Configured, and budget left.
   enabled: boolean;

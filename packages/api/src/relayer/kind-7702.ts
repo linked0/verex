@@ -13,8 +13,9 @@
 //       offline EIP-712 recover). The relayed objects are rebuilt from the
 //       templates, never taken from the body;
 //     - the authorization, when the user has no code yet: address must be
-//       EIP7702StatelessDeleGator 0x63c0…, chainId 11155111 (never 0), nonce
-//       the user's current nonce, and it must recover to the user;
+//       EIP7702StatelessDeleGator 0x63c0…, chainId the API's chain (11155111
+//       on the fork, 313370 on the devnet; never 0), nonce the user's current
+//       nonce, and it must recover to the user;
 //     - a user already delegated to 0x63c0… is set up WITHOUT an
 //       authorization (any one sent is dropped); a user delegated anywhere
 //       else, or with contract code, is refused;
@@ -91,7 +92,7 @@ import {
   type SignedDelegation,
 } from "@verex/sdk";
 import { prisma } from "../db";
-import { loadChain, relayerAddress, type ChainCtx } from "../chain";
+import { SMART_ACCOUNT_CHAIN_IDS, loadChain, relayerAddress, type ChainCtx } from "../chain";
 import { recordExternalRedeem } from "../resolve";
 import { revertDetail } from "../revert";
 import { MAX_GAS_SETUP, RelayError, assertAllowedCall } from "./policy";
@@ -107,8 +108,9 @@ import {
   type RelaySendResult,
 } from "./send";
 
-/// The MetaMask v1.3.0 contracts (DeleGator, DelegationManager, enforcers)
-/// exist on the Sepolia fork only; 7702 relaying runs nowhere else.
+/// The Sepolia fork's chain id. The MetaMask v1.3.0 contracts (DeleGator,
+/// DelegationManager, enforcers) exist there and on the Jayverse devnet
+/// (chain.ts SMART_ACCOUNT_CHAIN_IDS); 7702 relaying runs nowhere else.
 export const FORK_CHAIN_ID = 11155111;
 
 /// A redeem is one redeemDelegations with one execution (~230k gas on the
@@ -237,11 +239,11 @@ export function codeState(code: Hex | string | null | undefined): CodeState {
   return isSameAddress(delegate, DELEGATOR_7702) ? { kind: "verex" } : { kind: "foreign", delegate };
 }
 
-function assertForkChain(ctx: Kind7702Context) {
-  if (ctx.chainId !== FORK_CHAIN_ID) {
+function assertSmartAccountChain(ctx: Kind7702Context) {
+  if (!SMART_ACCOUNT_CHAIN_IDS.has(ctx.chainId)) {
     throw new RelayError(
       "disabled",
-      `7702 relaying runs only on the Sepolia fork (chain ${FORK_CHAIN_ID}), not chain ${ctx.chainId}`,
+      `7702 relaying runs only where the MetaMask contracts are (chains ${[...SMART_ACCOUNT_CHAIN_IDS].join(", ")}), not chain ${ctx.chainId}`,
     );
   }
 }
@@ -277,8 +279,8 @@ export function parseAuthorization(v: unknown): SignedAuthorization {
   return { address, chainId, nonce, r, s, yParity };
 }
 
-/// The offline half of the authorization rule: chainId 11155111 (never 0,
-/// which every chain would accept), the DeleGator, and the user's signature.
+/// The offline half of the authorization rule: chainId the API's chain (never
+/// 0, which every chain would accept), the DeleGator, and the user's signature.
 /// The nonce is checked against the chain in `settleSetupAuthorization`.
 export async function checkAuthorization(
   auth: SignedAuthorization,
@@ -348,7 +350,7 @@ export interface ParsedSetup {
 
 /// The setup body, checked without the chain (see the file comment).
 export async function parseSetupBody(body: unknown, ctx: Kind7702Context): Promise<ParsedSetup> {
-  assertForkChain(ctx);
+  assertSmartAccountChain(ctx);
   if (!isRecord(body)) throw reject("body must be a JSON object {user, authorization?, delegations}");
   const user = parseAddress(body.user, "user");
   if (isSameAddress(user, ctx.relayer)) throw reject("the user cannot be the relayer");
@@ -388,7 +390,7 @@ export async function settleSetupAuthorization(
     case "empty": {
       if (!p.authorization) {
         throw reject(
-          `user ${p.user} is not delegated yet — send the 7702 authorization (DeleGator ${DELEGATOR_7702}, chain ${FORK_CHAIN_ID}, the user's nonce)`,
+          `user ${p.user} is not delegated yet — send the 7702 authorization (DeleGator ${DELEGATOR_7702}, this chain's id, the user's nonce)`,
         );
       }
       const nonce = await reads.getTransactionCount(p.user);
@@ -456,7 +458,7 @@ export interface ParsedRedeem {
 }
 
 export async function parseRedeemBody(body: unknown, ctx: Kind7702Context): Promise<ParsedRedeem> {
-  assertForkChain(ctx);
+  assertSmartAccountChain(ctx);
   if (!isRecord(body)) throw reject("body must be a JSON object {user, delegation, slug}");
   const user = parseAddress(body.user, "user");
   if (isSameAddress(user, ctx.relayer)) throw reject("the user cannot be the relayer");

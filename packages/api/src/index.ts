@@ -55,7 +55,15 @@ import {
 } from "./funding";
 import { mmStatus, mmConfigWrite, type MmConfigWrite } from "./mm-admin";
 import { createMarketGroup, type CreateGroupRequest } from "./group-create";
-import { loadChain, accountAddress, IS_LOCAL_NODE, RPC_URL, type ChainCtx } from "./chain";
+import {
+  loadChain,
+  accountAddress,
+  localWalletAllowed,
+  IS_LOCAL_NODE,
+  RPC_URL,
+  SMART_ACCOUNT_CHAIN_IDS,
+  type ChainCtx,
+} from "./chain";
 import { revertDetail } from "./revert";
 // Registers the RELAY job handler on the worker's "relayer" lane at load
 // (spec §8 item 4); its routes are mounted below with registerRelayerRoutes.
@@ -69,10 +77,6 @@ const app = Fastify({ logger: true });
 app.register(cors, { origin: true });
 
 app.get("/health", async () => ({ status: "ok" }));
-
-/// The MetaMask v1.3.0 delegation framework and ERC-4337 contracts the
-/// smart wallets use exist at these addresses on Sepolia, and so on its fork.
-const SMART_ACCOUNT_CHAIN_ID = 11155111;
 
 /// The smart-wallet half of /config (dec-02-smart-wallets-spec.md §2.6).
 /// `exchange` stays the active exchange; these say which one that is, what
@@ -97,8 +101,11 @@ async function smartWalletConfig(chain: ChainCtx) {
     exchanges: { legacy: chain.legacyExchangeAddr, erc1271: chain.exchange1271Addr },
     // Set on both exchanges (spec T4); null while Safe trading is off.
     safeFactory: chain.safeFactoryAddr,
+    // The MetaMask v1.3.0 delegation framework and ERC-4337 contracts sit at
+    // these addresses on Sepolia's forks: the local fork and the Jayverse
+    // devnet (chain.ts SMART_ACCOUNT_CHAIN_IDS).
     smartAccount:
-      chain.chainId === SMART_ACCOUNT_CHAIN_ID
+      SMART_ACCOUNT_CHAIN_IDS.has(chain.chainId)
         ? {
             delegator: DELEGATOR_7702,
             delegationManager: DELEGATION_MANAGER,
@@ -109,7 +116,8 @@ async function smartWalletConfig(chain: ChainCtx) {
           }
         : null,
     // ERC-4337 (design C): the web reaches the bundler and the paymaster only
-    // through these API paths (/aa/* is WP13's). Local fork only, and only once
+    // through these API paths (/aa/* is WP13's). Local fork only (P3 D10: no
+    // bundler or paymaster on the devnet), and only once
     // deploy-smart-wallets.ts has recorded the paymaster.
     aa:
       live && IS_LOCAL_NODE && chain.paymasterAddr
@@ -121,9 +129,9 @@ async function smartWalletConfig(chain: ChainCtx) {
           }
         : null,
     relayer,
-    // The Verex wallet keeps its key in the browser (spec T9): offered only
-    // when this API runs against a loopback node.
-    localWalletAllowed: live && IS_LOCAL_NODE,
+    // The Verex wallet keeps its key in the browser (spec T9): offered against
+    // a loopback node and on the Jayverse devnet (P3 D11; see chain.ts).
+    localWalletAllowed: localWalletAllowed(chain.chainId),
   };
 }
 
