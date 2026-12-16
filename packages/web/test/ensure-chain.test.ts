@@ -6,15 +6,18 @@
 //   cd packages/web && ../api/node_modules/.bin/tsx --test test/ensure-chain.test.ts
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { createWalletClient, custom } from "viem";
 
 import {
   COINBASE_RDNS,
   ensureChain,
+  isUserRejection,
   JAYVERSE_RDNS,
   METAMASK_RDNS,
   WalletStepError,
   type ChainTarget,
   type Eip1193Provider,
+  walletErrorCode,
 } from "../src/lib/wallets";
 
 const DEVNET: ChainTarget = {
@@ -273,6 +276,49 @@ test("(m) Coinbase Wallet 4902: added like MetaMask, then switched", async () =>
     "wallet_switchEthereumChain",
     "eth_chainId",
   ]);
+});
+
+/// MetaMask Mobile's shape: a generic "internal error" around the real one.
+const wrapped = (code: number) => Object.assign(rpcError(-32603), { data: { originalError: { code } } });
+
+test("(n) a 4902 or 4001 inside a -32603 is read as itself", async () => {
+  let switches = 0;
+  const unknown = mockWallet(11155111, {
+    wallet_switchEthereumChain: (p, wallet) => {
+      if (switches++ === 0) throw wrapped(4902);
+      return switchesTo(p, wallet);
+    },
+    wallet_addEthereumChain: () => null,
+  });
+  assert.equal(await ensureChain(unknown.provider, METAMASK_RDNS, DEVNET), 313370);
+  assert.ok(unknown.methods().includes("wallet_addEthereumChain"));
+
+  const cancelled = mockWallet(11155111, {
+    wallet_switchEthereumChain: () => {
+      throw wrapped(4001);
+    },
+  });
+  await rejectsWithKey(ensureChain(cancelled.provider, METAMASK_RDNS, DEVNET), "wallet.switchRejected");
+});
+
+test("(o) the same through viem, which repeats the wrapper's code around it", async () => {
+  // How a cancelled approval or redeem arrives: a walletClient call, not the provider's own.
+  for (const thrown of [wrapped(4001), { message: "no code", data: { originalError: { code: 4001 } } }]) {
+    const w = mockWallet(1, {
+      eth_sendTransaction: () => {
+        throw thrown;
+      },
+    });
+    const client = createWalletClient({ transport: custom(w.provider, { retryCount: 0 }) });
+    const to = "0x9965507D1a55bcC2695C58ba16FB37d819B0A4dc";
+    await assert.rejects(client.sendTransaction({ account: to, to, chain: null }), (e) => isUserRejection(e));
+  }
+});
+
+test("(p) a wrapper with nothing inside keeps its own code; a real code is never replaced by a wrapper", () => {
+  assert.equal(walletErrorCode(rpcError(-32603)), -32603);
+  assert.equal(walletErrorCode({ code: 4001, cause: { code: -32603 } }), 4001);
+  assert.equal(walletErrorCode(new Error("no code")), undefined);
 });
 
 test("Sepolia's hex id is what the switch asks for", async () => {

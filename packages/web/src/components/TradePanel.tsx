@@ -33,9 +33,16 @@ const ExternalTradePanel = dynamic(
   },
 );
 
+/// One panel per wallet. Switching starts a fresh one, so an order or an
+/// approval still running for the wallet that was left can't put its result,
+/// its error or its missing approval on the new one (review of PR #30,
+/// 2026-12-02). The key is the owner and its "Trade from" mode, not the trading
+/// address: that is empty while a Safe is being read.
 export function TradePanel({ market }: { market: Market }) {
-  const { isExternal } = useWallet();
-  return isExternal ? <ExternalTradePanel market={market} /> : <DemoTradePanel market={market} />;
+  const { isExternal, accountIndex, owner, tradeFrom } = useWallet();
+  if (!isExternal) return <DemoTradePanel key={accountIndex} market={market} />;
+  const rdns = owner?.kind === "provider" ? owner.rdns : "local";
+  return <ExternalTradePanel key={`${rdns}|${owner?.address}|${tradeFrom}`} market={market} />;
 }
 
 function DemoTradePanel({ market }: { market: Market }) {

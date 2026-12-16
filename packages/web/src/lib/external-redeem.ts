@@ -5,7 +5,7 @@
 // this market's condition). The API route existed since V-D; only this half was missing.
 //
 // indexSets [1, 2] burns both sides in one call: a winning side pays $1 a token, a losing side 0, and an UMA
-// "Unresolvable" split pays 50¢ on each side. The API records one REDEEM row with the event's payout.
+// "Unresolvable" split pays 50¢ on each side. The API records one REDEEM row for a winner, one per side for a split.
 //
 // Sent here rather than through the sdk's `ct.redeemPositions`, which waits on the original hash and drops the
 // receipt (review, 2026-12-02): a transaction the user cancels or speeds up in the wallet, or one that reverts, has to
@@ -111,14 +111,16 @@ export async function redeemAsSender(ctx: KindContext, req: RedeemRequest): Prom
   });
   const sent = await s.walletClient.writeContract(request);
   req.onSent?.(sent);
-  let cancelled = false;
+  // Only `repriced` is still this redeem (the same call, sped up). `cancelled` and `replaced` both mean another
+  // transaction took its nonce: its receipt can be a success that paid nothing here (review of PR #30, 2026-12-02).
+  let displaced = false;
   const receipt = await pc.waitForTransactionReceipt({
     hash: sent,
     onReplaced: (r) => {
-      if (r.reason === "cancelled") cancelled = true;
+      if (r.reason !== "repriced") displaced = true;
     },
   });
-  if (cancelled || receipt.status !== "success") throw new WalletStepError("redeem.notThrough");
+  if (displaced || receipt.status !== "success") throw new WalletStepError("redeem.notThrough");
   // The replacement's hash, after a speed-up.
   return reportRedeem({ slug: req.slug, address: holder, txHash: receipt.transactionHash });
 }
