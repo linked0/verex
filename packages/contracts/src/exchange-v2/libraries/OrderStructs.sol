@@ -30,7 +30,7 @@ struct Order {
     uint256 feeRateBps;
     /// @notice The side of the order: BUY or SELL
     Side side;
-    /// @notice Signature type used by the Order: EOA, POLY_PROXY, POLY_GNOSIS_SAFE or POLY_1271
+    /// @notice Signature type used by the Order: EOA, POLY_PROXY, POLY_GNOSIS_SAFE, POLY_1271 or AGENT
     SignatureType signatureType;
     /// @notice The order signature
     bytes signature;
@@ -47,7 +47,18 @@ enum SignatureType
     // 3 (Verex): signatures checked by the maker contract itself through ERC-1271
     //    `isValidSignature(orderDigest, signature)`; requires signer == maker.
     //    ORDER_TYPEHASH is unchanged: signatureType is still encoded as uint8.
-    POLY_1271
+    POLY_1271,
+    // 4 (Verex): ECDSA EIP712 signatures signed by an agent key the maker approved with
+    //    `setAgent`; requires signer != maker. BUY only, within the approval's cap and expiry.
+    AGENT
+}
+
+/// @notice What a maker lets one agent key spend (type 4)
+struct AgentLimit {
+    /// @notice Collateral the agent can still spend. Every fill subtracts from it
+    uint128 remaining;
+    /// @notice Last timestamp at which the approval is valid. 0 is already expired, not "never"
+    uint64 expiry;
 }
 
 enum Side

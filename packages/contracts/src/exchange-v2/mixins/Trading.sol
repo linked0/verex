@@ -10,7 +10,7 @@ import { INonceManager } from "../interfaces/INonceManager.sol";
 import { IAssetOperations } from "../interfaces/IAssetOperations.sol";
 
 import { CalculatorHelper } from "../libraries/CalculatorHelper.sol";
-import { Order, Side, MatchType, OrderStatus } from "../libraries/OrderStructs.sol";
+import { Order, Side, MatchType, OrderStatus, SignatureType } from "../libraries/OrderStructs.sol";
 
 /// @title Trading
 /// @notice Implements logic for trading CTF assets
@@ -217,8 +217,9 @@ abstract contract Trading is IFees, ITrading, IHashing, IRegistry, ISignatures, 
     /// 1) Validates the order taker
     /// 2) Computes the order hash
     /// 3) Validates the order
-    /// 4) Computes taking amount
-    /// 5) Updates the order status in storage
+    /// 4) Verex: for a type-4 order, checks and reduces its agent's limit
+    /// 5) Computes taking amount
+    /// 6) Updates the order status in storage
     /// @param order    - The order being prepared
     /// @param making   - The amount of the order being filled, in terms of maker amount
     function _performOrderChecks(Order memory order, uint256 making)
@@ -231,6 +232,9 @@ abstract contract Trading is IFees, ITrading, IHashing, IRegistry, ISignatures, 
 
         // Validate order
         _validateOrder(orderHash, order);
+
+        // Verex: an agent may only buy, within what its maker still lets it spend
+        if (order.signatureType == SignatureType.AGENT) _spendAgentLimit(order, making);
 
         // Calculate taking amount
         takingAmount = CalculatorHelper.calculateTakingAmount(making, order.makerAmount, order.takerAmount);
