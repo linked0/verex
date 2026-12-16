@@ -13,12 +13,79 @@ import { useWallet } from "@/components/WalletProvider";
 import { VerexMark } from "@/components/VerexMark";
 import { FaucetButton } from "@/components/FaucetButton";
 import { FundingChip } from "@/components/FundingChip";
+import { KNOWN_WALLETS, METAMASK_RDNS, shortAddress } from "@/lib/wallets";
+
+const EXTERNAL_PREFIX = "ext:";
 
 export function SiteNav() {
   const router = useRouter();
   const params = useSearchParams();
-  const { accountIndex, setAccountIndex, summary, isAdmin } = useWallet();
+  const {
+    accountIndex,
+    setAccountIndex,
+    summary,
+    isAdmin,
+    wallet,
+    isExternal,
+    wallets,
+    discoveryDone,
+    connect,
+    connecting,
+    connectHint,
+    walletError,
+    clearWalletError,
+  } = useWallet();
   const { t, intl } = useLocale();
+
+  // A failed connect leaves one line under the wallet box; it fades on its own.
+  React.useEffect(() => {
+    if (!walletError) return;
+    const timer = setTimeout(clearWalletError, 10_000);
+    return () => clearTimeout(timer);
+  }, [walletError, clearWalletError]);
+
+  // "Your wallets": MetaMask always (as "install" when it never announced),
+  // Jayverse Wallet only once its extension announces itself.
+  const externalOptions = KNOWN_WALLETS.filter(
+    (w) => w.rdns === METAMASK_RDNS || wallets.some((a) => a.info.rdns === w.rdns),
+  ).map((w) => {
+    const announced = wallets.some((a) => a.info.rdns === w.rdns);
+    const active = wallet.kind === "external" && wallet.rdns === w.rdns ? wallet.address : null;
+    const label = active
+      ? t("nav.walletConnected", { name: w.name, address: shortAddress(active) })
+      : connecting === w.rdns
+        ? t("nav.walletConnecting", { name: w.name })
+        : announced
+          ? t("nav.walletConnect", { name: w.name })
+          : discoveryDone
+            ? t("nav.walletInstall", { name: w.name })
+            : w.name;
+    // Phone widths: the compact select has a fixed width (below), so the label
+    // it can show must fit it: once connected, just the address tail
+    // ("0x…1e77", as wide as "Operator"). The bare name is only ever seen in
+    // the open list, never in the box.
+    const short = active ? `0x…${active.slice(-4)}` : w.name.split(" ")[0]!;
+    return { ...w, announced, label, short };
+  });
+
+  const selectValue =
+    wallet.kind === "external" ? `${EXTERNAL_PREFIX}${wallet.rdns}` : String(accountIndex);
+
+  const onWalletChange = (value: string) => {
+    if (!value.startsWith(EXTERNAL_PREFIX)) {
+      setAccountIndex(Number(value));
+      return;
+    }
+    const option = externalOptions.find((o) => `${EXTERNAL_PREFIX}${o.rdns}` === value);
+    if (!option) return;
+    // The select is controlled: until connect() succeeds it snaps back to the
+    // wallet that is still active — which is the revert-on-failure.
+    if (!option.announced) {
+      if (option.installUrl) window.open(option.installUrl, "_blank", "noopener,noreferrer");
+      return;
+    }
+    void connect(option.rdns);
+  };
 
   const onSearch = (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -28,7 +95,7 @@ export function SiteNav() {
 
   return (
     <header className="sticky top-0 z-40 border-b bg-card/95 backdrop-blur">
-      <div className="container flex h-14 items-center gap-4">
+      <div className="container flex h-14 items-center gap-2 sm:gap-4">
         <Link href="/" className="flex shrink-0 items-center gap-1.5 text-lg font-bold tracking-tight">
           <VerexMark className="h-6 w-6 shrink-0" />
           <span className="hidden sm:inline">Verex</span>
@@ -44,7 +111,9 @@ export function SiteNav() {
           />
         </form>
 
-        <div className="ml-auto flex items-center gap-2">
+        {/* Phone widths (below sm): tighter gaps, no wallet icon, no faucet
+            caret and a fixed-width wallet select keep this row inside 390 px. */}
+        <div className="ml-auto flex items-center gap-1.5 sm:gap-2">
           <Link
             href="/docs"
             className="flex shrink-0 items-center gap-1.5 whitespace-nowrap text-sm font-medium text-muted-foreground hover:text-foreground"
@@ -52,13 +121,17 @@ export function SiteNav() {
             <BookText className="h-4 w-4 shrink-0" />
             <span className="hidden lg:inline">{t("nav.docs")}</span>
           </Link>
-          <Link
-            href="/create"
-            className="flex shrink-0 items-center gap-1.5 whitespace-nowrap text-sm font-medium text-muted-foreground hover:text-foreground"
-          >
-            <PlusCircle className="h-4 w-4 shrink-0" />
-            <span className="hidden lg:inline">{t("nav.create")}</span>
-          </Link>
+          {/* Creating a market spends a demo wallet's key; hidden for an
+              external wallet. */}
+          {!isExternal && (
+            <Link
+              href="/create"
+              className="flex shrink-0 items-center gap-1.5 whitespace-nowrap text-sm font-medium text-muted-foreground hover:text-foreground"
+            >
+              <PlusCircle className="h-4 w-4 shrink-0" />
+              <span className="hidden lg:inline">{t("nav.create")}</span>
+            </Link>
+          )}
           <Link
             href="/portfolio"
             className="flex shrink-0 items-center gap-1.5 whitespace-nowrap text-sm font-medium text-muted-foreground hover:text-foreground"
@@ -77,36 +150,59 @@ export function SiteNav() {
           )}
           <FaucetButton />
           <FundingChip />
-          <div className="flex shrink-0 items-center gap-2 rounded-md border bg-card px-2.5 py-1.5 text-sm">
-            <Wallet className="h-4 w-4 shrink-0 text-primary" />
+          <div className="relative flex shrink-0 items-center gap-2 rounded-md border bg-card px-2.5 py-1.5 text-sm">
+            {/* Below sm the select's own label ("Wallet 1", "0x…1e77") names
+                the wallet, so the icon goes to save the room. */}
+            <Wallet className="hidden h-4 w-4 shrink-0 text-primary sm:block" />
             {/* A <select> is as wide as its widest <option>, and option text
                 can't be restyled per-breakpoint — so two selects: compact
-                labels below sm, full labels from sm up. */}
+                labels below sm, full labels from sm up. The compact one also
+                has a fixed width (w-20 fits "Operator"), so neither the
+                MetaMask/Jayverse names nor the optgroup indent can widen the
+                phone header; the open list still shows every label in full. */}
             <select
               aria-label={t("nav.walletLabel")}
-              className="bg-transparent text-sm font-medium outline-none sm:hidden"
-              value={accountIndex}
-              onChange={(e) => setAccountIndex(Number(e.target.value))}
+              className="w-20 bg-transparent text-sm font-medium outline-none sm:hidden"
+              value={selectValue}
+              onChange={(e) => onWalletChange(e.target.value)}
             >
-              {[1, 2, 3, 4, 5].map((i) => (
-                <option key={i} value={i}>
-                  {t("nav.demoWalletShort", { n: i })}
-                </option>
-              ))}
-              <option value={0}>{t("nav.operatorWalletShort")}</option>
+              <optgroup label={t("nav.yourWalletsShort")}>
+                {externalOptions.map((o) => (
+                  <option key={o.rdns} value={`${EXTERNAL_PREFIX}${o.rdns}`}>
+                    {o.short}
+                  </option>
+                ))}
+              </optgroup>
+              <optgroup label={t("nav.demoWalletsShort")}>
+                {[1, 2, 3, 4, 5].map((i) => (
+                  <option key={i} value={i}>
+                    {t("nav.demoWalletShort", { n: i })}
+                  </option>
+                ))}
+                <option value={0}>{t("nav.operatorWalletShort")}</option>
+              </optgroup>
             </select>
             <select
               aria-label={t("nav.walletLabel")}
               className="hidden bg-transparent text-sm font-medium outline-none sm:block"
-              value={accountIndex}
-              onChange={(e) => setAccountIndex(Number(e.target.value))}
+              value={selectValue}
+              onChange={(e) => onWalletChange(e.target.value)}
             >
-              {[1, 2, 3, 4, 5].map((i) => (
-                <option key={i} value={i}>
-                  {t("nav.demoWallet", { n: i })}
-                </option>
-              ))}
-              <option value={0}>{t("nav.operatorWallet")}</option>
+              <optgroup label={t("nav.yourWallets")}>
+                {externalOptions.map((o) => (
+                  <option key={o.rdns} value={`${EXTERNAL_PREFIX}${o.rdns}`}>
+                    {o.label}
+                  </option>
+                ))}
+              </optgroup>
+              <optgroup label={t("nav.demoWallets")}>
+                {[1, 2, 3, 4, 5].map((i) => (
+                  <option key={i} value={i}>
+                    {t("nav.demoWallet", { n: i })}
+                  </option>
+                ))}
+                <option value={0}>{t("nav.operatorWallet")}</option>
+              </optgroup>
             </select>
             <span className="hidden tabular-nums text-muted-foreground sm:inline">
               {isAdmin ? (
@@ -119,6 +215,25 @@ export function SiteNav() {
                 <Skeleton className="inline-block h-4 w-12 align-middle" />
               )}
             </span>
+            {walletError && (
+              <button
+                type="button"
+                role="status"
+                onClick={clearWalletError}
+                className="absolute right-0 top-full z-50 mt-1 w-72 max-w-[calc(100vw-2rem)] rounded-md border bg-card px-2.5 py-1.5 text-left text-xs text-destructive shadow-lg"
+              >
+                {walletError}
+              </button>
+            )}
+            {/* A connect waiting on the wallet says where to look (2026-12-02). Not dismissable: it goes when the step does. */}
+            {!walletError && connectHint && (
+              <div
+                role="status"
+                className="absolute right-0 top-full z-50 mt-1 w-72 max-w-[calc(100vw-2rem)] rounded-md border bg-card px-2.5 py-1.5 text-left text-xs text-muted-foreground shadow-lg"
+              >
+                {connectHint}
+              </div>
+            )}
           </div>
           <div className="flex items-center">
             <LocaleToggle />

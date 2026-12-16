@@ -26,7 +26,7 @@ const IS_ADDRESS = /^0x[0-9a-fA-F]{40}$/;
 const short = (a: string) => (a.length > 12 ? `${a.slice(0, 6)}…${a.slice(-4)}` : a);
 
 export function FaucetButton() {
-  const { accountIndex, refresh, isAdmin } = useWallet();
+  const { accountIndex, refresh, isAdmin, isExternal, address: walletAddress } = useWallet();
   const { t } = useLocale();
   const [minting, setMinting] = React.useState(false);
   const [open, setOpen] = React.useState(false);
@@ -92,9 +92,14 @@ export function FaucetButton() {
       ok: true,
       text: t("nav.faucetMinted", { address: short(r.address), jusd: r.jusd.toFixed(2) }),
     });
-    // Only the demo wallets are what the header shows a balance for; minting to
-    // an outside address changes nothing this session is looking at.
-    if ("accountIndex" in target) await refresh();
+    // Refresh only when the mint landed in the wallet the header shows; minting
+    // to an outside address changes nothing this session is looking at.
+    if (
+      "accountIndex" in target ||
+      (isExternal && walletAddress && target.address.toLowerCase() === walletAddress.toLowerCase())
+    ) {
+      await refresh();
+    }
   };
 
   const onMintToAddress = () => {
@@ -111,18 +116,25 @@ export function FaucetButton() {
       <Button
         variant="outline"
         size="sm"
-        onClick={() => void mint({ accountIndex })}
-        disabled={minting || isAdmin}
-        title={t("nav.faucetTitle")}
+        // An external wallet is funded by address — the API mints to any one.
+        onClick={() =>
+          void mint(isExternal && walletAddress ? { address: walletAddress } : { accountIndex })
+        }
+        disabled={minting || isAdmin || (isExternal && !walletAddress)}
+        title={t(isExternal ? "nav.faucetTitleExternal" : "nav.faucetTitle")}
         aria-label={t("nav.faucet")}
-        className="rounded-r-none border-r-0"
+        className="sm:rounded-r-none sm:border-r-0"
       >
         <Droplets className="h-3.5 w-3.5 shrink-0" />
         <span className="hidden lg:inline">{minting ? t("nav.faucetMinting") : t("nav.faucet")}</span>
       </Button>
       {/* Not gated on isAdmin: minting to an outside address has nothing to do
           with which demo wallet is selected, and the operator wallet is a
-          perfectly normal thing to be on while funding the agent. */}
+          perfectly normal thing to be on while funding the agent.
+          Hidden below sm: its 320 px panel opens right-aligned to this button
+          and runs off the left edge of a phone screen (-117 px at 390), and
+          the header row has no room for it there. An error still opens the
+          panel. */}
       <Button
         variant="outline"
         size="sm"
@@ -131,7 +143,7 @@ export function FaucetButton() {
         title={t("nav.faucetOptions")}
         aria-label={t("nav.faucetOptions")}
         aria-expanded={open}
-        className="rounded-l-none px-1.5"
+        className="hidden rounded-l-none px-1.5 sm:inline-flex"
       >
         <ChevronDown className={`h-3.5 w-3.5 shrink-0 transition-transform ${open ? "rotate-180" : ""}`} />
       </Button>

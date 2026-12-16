@@ -6,6 +6,7 @@
     "build": "prisma generate && tsc",
     "dev": "tsx watch src/index.ts",
     "start": "node dist/index.js",
+    "test": "tsx --test test/*.test.ts",
     "clean": "rm -rf dist",
     "prisma:generate": "prisma generate",
     "db:push": "prisma db push",

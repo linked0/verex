@@ -108,6 +108,9 @@ export const chain: Doc = {
               p: "Staging and production each run their own full backbone on Sepolia (chain id `11155111`) — separate instances so the two environments cannot interfere. Every address is verifiable on Etherscan:",
             },
             {
+              note: "Since 2026-09-15 production runs on the Jayverse devnet (`313370`), not on Sepolia. The production backbone below is still deployed on Sepolia. See Networks: local, devnet & Sepolia for which network each environment uses today.",
+            },
+            {
               p: "**Production** (verex.jaylabs.xyz):",
             },
             {
@@ -270,6 +273,9 @@ export const chain: Doc = {
           blocks: [
             {
               p: "스테이징과 프로덕션은 각각 Sepolia(체인 id `11155111`) 위에 자기만의 백본 전체를 돌립니다 — 두 환경이 서로 간섭할 수 없도록 분리된 인스턴스입니다. 모든 주소는 Etherscan에서 검증할 수 있습니다.",
+            },
+            {
+              note: "2026-09-15부터 프로덕션은 Sepolia가 아니라 Jayverse 데브넷(`313370`)에서 돕니다. 아래 프로덕션 백본은 Sepolia에 아직 배포되어 있습니다. 지금 어느 환경이 어느 네트워크를 쓰는지는 '네트워크: 로컬, 데브넷, Sepolia' 문서를 보세요.",
             },
             {
               p: "**프로덕션** (verex.jaylabs.xyz):",

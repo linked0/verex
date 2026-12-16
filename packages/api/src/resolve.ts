@@ -397,23 +397,33 @@ export async function recordExternalRedeem(
   }
 
   const payout = Number(formatUnits(redemption.args.payout, 6));
-  const winning = market.outcomes.find((o) => o.id === market.resolvedOutcomeId);
-  if (!winning) throw httpError("market has no resolved outcome", 400);
+  // A redeem that paid nothing (only losing tokens, or a second redeem after the first) is real on-chain but is not
+  // a trade: recording it would add a $0 REDEEM that reads as a full loss in realized P&L (review, 2026-12-02).
+  if (payout === 0) return { slug: market.slug, jusdReceived: 0, txHash, recorded: false };
 
-  // One row, for the winning outcome. The demo-wallet path snapshots every
-  // held outcome *before* burning, so it can also record the losing side at
-  // payout 0. Here the burn already happened and the event carries only the
-  // total, so a losing-side holding is not reconstructable after the fact —
+  // One row. For a winner, on the winning outcome at $1 a token. For an UMA "Unresolvable" split there is no
+  // resolvedOutcomeId (resolveMarketFromUma) and every token pays 50¢: the row goes on the first outcome at 0.5 —
+  // the event carries only the total, so how the burned tokens divided between Yes and No is not recoverable here.
+  // Before 2026-12-02 a split threw "market has no resolved outcome" after the event was verified, so an external
+  // holder's split redeem could never be recorded.
+  //
+  // The demo-wallet path snapshots every held outcome *before* burning, so it can also record the losing side at
+  // payout 0. Here the burn already happened, so a losing-side holding is not reconstructable after the fact —
   // a real difference in what the history shows, not a rounding detail.
+  const winning = market.outcomes.find((o) => o.id === market.resolvedOutcomeId);
+  const split = !market.resolvedOutcomeId;
+  const rowOutcome = winning ?? (split ? [...market.outcomes].sort((a, b) => a.sortOrder - b.sortOrder)[0] : undefined);
+  if (!rowOutcome) throw httpError("market has no resolved outcome", 400);
+  const price = winning ? 1 : 0.5;
   await prisma.trade.create({
     data: {
       marketId: market.id,
-      outcomeId: winning.id,
+      outcomeId: rowOutcome.id,
       user: holder,
       side: "REDEEM",
       jusdAmount: payout,
-      tokenAmount: payout, // winning tokens pay $1 each
-      price: 1,
+      tokenAmount: payout / price,
+      price,
       txHash,
       settlement: "CONFIRMED",
     },

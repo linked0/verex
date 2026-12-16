@@ -26,10 +26,14 @@ import { startWorker } from "./worker";
 import {
   placeOrder,
   cancelOpenOrder,
+  cancelOpenOrderSigned,
   getBook,
   openOrders,
+  openOrdersByAddress,
   type PlaceOrderRequest,
 } from "./book";
+import type { SignedCancelBody } from "./cancel-auth";
+import { CancelRefusedError } from "./order-cancel";
 import "./mm"; // wires the after-fill re-quote hook into the book
 import {
   createCheckout,
@@ -41,7 +45,8 @@ import {
 } from "./funding";
 import { mmStatus, mmConfigWrite, type MmConfigWrite } from "./mm-admin";
 import { createMarketGroup, type CreateGroupRequest } from "./group-create";
-import { loadChain, accountAddress } from "./chain";
+import { loadChain, accountAddress, IS_LOCAL_NODE, RPC_URL } from "./chain";
+import { walletChainInfo } from "./wallet-chain";
 import { notifyTelegram } from "./telegram-notify";
 
 const app = Fastify({ logger: true });
@@ -78,6 +83,9 @@ app.get("/config", async () => {
       // True when the oracle is the demo mock whose DVM is a demo-wallet
       // jury — the web only offers propose/dispute/vote controls then.
       umaOracleMock: chain.umaOracleMock,
+      // For wallet_addEthereumChain (spec step 14); public values only — see
+      // wallet-chain.ts for why the node's own RPC is served only on loopback.
+      ...walletChainInfo(chain.chainId, IS_LOCAL_NODE ? RPC_URL : null),
     };
   } catch {
     // No ChainConfig row yet (un-seeded DB) — browse-only, nothing on offer.
@@ -91,6 +99,9 @@ app.get("/config", async () => {
       umaAvailable: false,
       umaAdapter: null,
       umaOracleMock: false,
+      chainName: null,
+      rpcUrl: null,
+      nativeSymbol: null,
     };
   }
 });
@@ -367,23 +378,49 @@ app.post("/orders", async (req, reply) => {
   }
 });
 
-// Cancel the unfilled remainder of a resting order.
+// Cancel the unfilled remainder of a resting order. Two forms: a demo wallet
+// sends `{accountIndex}`; an external wallet sends `{address, signature,
+// deadline}`, a CancelOrder signature by the order's maker (cancel-auth.ts:
+// 400 malformed, 401 signature does not authenticate, 403 not the maker).
+// The answer is decided under the order's row lock (order-cancel.ts):
+//   200  `{orderId, status: "CANCELLED", size, sizeFilled, cancelledSize}`;
+//        `sizeFilled` > 0 means part had filled before the cancel took effect
+//   409  nothing left to cancel; the body carries the same fields, with the
+//        status that refused it (FILLED, CANCELLED or EXPIRED). On FILLED,
+//        `settlementPending: true` means that fill hasn't settled on chain
+//        yet: the cancel is recorded and applies if the settlement fails
 app.delete("/orders/:id", async (req, reply) => {
   try {
     const { id } = req.params as { id: string };
-    const { accountIndex } = (req.body ?? {}) as { accountIndex?: number };
+    const body = (req.body ?? {}) as { accountIndex?: number } & SignedCancelBody;
+    if (body.address !== undefined || body.signature !== undefined || body.deadline !== undefined) {
+      if (body.accountIndex !== undefined) {
+        return reply.status(400).send({ error: "send accountIndex or address + signature + deadline, not both" });
+      }
+      return await cancelOpenOrderSigned(id, body);
+    }
+    const { accountIndex } = body;
     if (!Number.isInteger(accountIndex)) {
       return reply.status(400).send({ error: "accountIndex required" });
     }
     return await cancelOpenOrder(id, accountIndex!);
   } catch (e: any) {
+    if (e instanceof CancelRefusedError) {
+      return reply.status(e.statusCode).send({ error: e.message, ...e.outcome });
+    }
     return reply.status(e?.statusCode ?? 500).send({ error: e?.message ?? "cancel failed" });
   }
 });
 
-// The caller's open (resting) orders, optionally for one market.
+// The caller's open (resting) orders, optionally for one market. By demo
+// index (`?accountIndex=`) or, for an external wallet, by maker (`?address=`).
+// Reads only — an order book's resting orders are not a secret.
 app.get("/orders", async (req, reply) => {
-  const { accountIndex, slug } = req.query as { accountIndex?: string; slug?: string };
+  const { accountIndex, address, slug } = req.query as { accountIndex?: string; address?: string; slug?: string };
+  if (address !== undefined) {
+    if (!isAddress(address)) return reply.status(400).send({ error: "address is not a valid 0x address" });
+    return { orders: await openOrdersByAddress(getAddress(address), slug) };
+  }
   const index = Number(accountIndex);
   if (!Number.isInteger(index)) return reply.status(400).send({ error: "accountIndex required" });
   return { orders: await openOrders(index, slug) };
