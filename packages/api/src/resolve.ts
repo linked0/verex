@@ -8,7 +8,7 @@ import { formatUnits, getAddress, parseEventLogs, type Hex } from "viem";
 import type { Prisma } from "@prisma/client";
 import { prisma } from "./db";
 import { account, loadChain } from "./chain";
-import { splitSides } from "./redeem-burns";
+import { redemptionOf, splitSides } from "./redeem-burns";
 import { enqueueJob, registerHandler } from "./worker";
 import { checksumAddress, type Address } from "@verex/sdk";
 
@@ -449,8 +449,9 @@ export async function recordExternalRedeem(
 export interface RedeemResult {
   jobId: string;
   slug: string;
-  /// What the winning tokens should pay out (winning balance × $1) — the
-  /// job writes the exact number once the chain confirms.
+  /// What the tokens should pay out (winning balance × $1, or 50¢ a token on
+  /// both sides when nobody won) — the job writes the exact number once the
+  /// chain confirms.
   expectedJusd: number;
   settlement: "PENDING";
 }
@@ -526,14 +527,14 @@ export async function redeemPosition(req: RedeemRequest): Promise<RedeemResult> 
   if (!market) throw httpError("market not found", 404);
   if (market.status !== "RESOLVED") throw httpError("market is not resolved yet", 400);
 
-  // Expected payout: winning-outcome balance × $1 (read-only, fast).
+  // Expected payout (read-only, fast).
   const user = account(req.accountIndex).address as Address;
-  const winning = market.outcomes.find((o) => o.id === market.resolvedOutcomeId);
-  let expectedJusd = 0;
-  if (winning) {
-    const bal = await chain.ctAs(0).balanceOf(user, BigInt(winning.tokenId));
-    expectedJusd = Number(formatUnits(bal, 6));
-  }
+  const balances = await chain.ctAs(0).balanceOfBatch(user, market.outcomes.map((o) => BigInt(o.tokenId)));
+  const expected = market.outcomes.reduce(
+    (sum, o, i) => sum + redemptionOf(market.resolvedOutcomeId, o.id, balances[i] ?? 0n).paid,
+    0n,
+  );
+  const expectedJusd = Number(formatUnits(expected, 6));
 
   const existing = await prisma.chainJob.findFirst({
     where: {
@@ -568,15 +569,11 @@ registerHandler("REDEEM", {
 
     // Snapshot per-outcome holdings before the burn — becomes the REDEEM
     // trade rows (portfolio history / realized P&L).
-    const held = [] as { outcomeId: string; tokens: number; payout: number }[];
+    const held = [] as { outcomeId: string; tokens: bigint; price: number; paid: bigint }[];
     for (const o of market.outcomes) {
       const bal = await userCt.balanceOf(user, BigInt(o.tokenId));
       if (bal > 0n) {
-        held.push({
-          outcomeId: o.id,
-          tokens: Number(formatUnits(bal, 6)),
-          payout: market.resolvedOutcomeId === o.id ? 1 : 0,
-        });
+        held.push({ outcomeId: o.id, tokens: bal, ...redemptionOf(market.resolvedOutcomeId, o.id, bal) });
       }
     }
     if (held.length === 0) return { txHashes: [], jusdReceived: 0 };
@@ -591,9 +588,9 @@ registerHandler("REDEEM", {
         outcomeId: h.outcomeId,
         user,
         side: "REDEEM" as const,
-        jusdAmount: Number((h.tokens * h.payout).toFixed(6)),
-        tokenAmount: h.tokens,
-        price: h.payout,
+        jusdAmount: formatUnits(h.paid, 6),
+        tokenAmount: formatUnits(h.tokens, 6),
+        price: h.price,
         txHash,
         settlement: "CONFIRMED" as const,
       })),

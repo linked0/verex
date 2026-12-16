@@ -17,6 +17,7 @@ export function MarketSidePanel({ market }: { market: Market }) {
   const { t } = useLocale();
 
   if (market.status === "RESOLVED") {
+    // None: an UMA "Unresolvable" market, where both sides pay 50¢.
     const winner = market.outcomes.find((o) => Number(o.price) === 1);
     return (
       <Card>
@@ -28,12 +29,20 @@ export function MarketSidePanel({ market }: { market: Market }) {
         <CardContent className="space-y-2 text-sm text-muted-foreground">
           <p>
             {t("market.finalOutcome")}{" "}
-            <span className={winner?.label === "Yes" ? "font-semibold text-yes" : "font-semibold text-no"}>
-              {winner?.label ?? "—"}
+            <span
+              className={
+                !winner
+                  ? "font-semibold text-foreground"
+                  : winner.label === "Yes"
+                    ? "font-semibold text-yes"
+                    : "font-semibold text-no"
+              }
+            >
+              {winner?.label ?? t("market.split")}
             </span>
           </p>
           <p>
-            {t("market.redeemPre")}
+            {t(winner ? "market.redeemPre" : "market.redeemPreSplit")}
             <a href="/portfolio" className="underline hover:text-foreground">
               {t("market.portfolio")}
             </a>

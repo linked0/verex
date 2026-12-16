@@ -417,9 +417,9 @@ export default function PortfolioClient() {
                       {p.marketStatus === "RESOLVED" && (
                         <Badge
                           variant="outline"
-                          className={p.won ? "border-yes text-yes" : "border-no text-no"}
+                          className={p.won === null ? undefined : p.won ? "border-yes text-yes" : "border-no text-no"}
                         >
-                          {t(p.won ? "portfolio.won" : "portfolio.lost")}
+                          {t(p.won === null ? "market.split" : p.won ? "portfolio.won" : "portfolio.lost")}
                         </Badge>
                       )}
                     </div>
