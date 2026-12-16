@@ -80,6 +80,23 @@ test("the classification table", () => {
   }
 });
 
+test("an agent order whose cap does not cover the fill is that order's fault", () => {
+  const rows: [Partial<FillFailureFacts>, string][] = [
+    [{ makerCapOk: false }, "maker"],
+    [{ takerCapOk: false }, "taker"],
+    [{ makerCapOk: false, takerCapOk: false }, "maker"],
+    [{ makerCapOk: true, takerCapOk: true }, "unknown"],
+    // an order without an agent has no such fact
+    [{ makerCapOk: undefined, takerCapOk: undefined }, "unknown"],
+    [{ transient: true, takerCapOk: false }, "transient"],
+    // the maker's other facts still come first, and a taker's cap never hides them
+    [{ makerFundsOk: false, takerCapOk: false }, "maker"],
+  ];
+  for (const [over, want] of rows) assert.equal(fault(over), want, JSON.stringify(over));
+  assert.match(classifyFillFailure({ ...ALL_OK, takerCapOk: false }).reason, /cap on the taker's agent/);
+  assert.match(classifyFillFailure({ ...ALL_OK, makerCapOk: false }).reason, /cap on the maker's agent/);
+});
+
 test("the reason names the side and carries the decoded revert", () => {
   const v = classifyFillFailure({ ...ALL_OK, makerValid: false, makerError: "InvalidNonce" });
   assert.equal(v.fault, "maker");

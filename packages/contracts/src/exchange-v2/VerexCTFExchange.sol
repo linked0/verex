@@ -16,15 +16,17 @@ import { BaseExchange } from "./BaseExchange.sol";
 
 import { Order } from "./libraries/OrderStructs.sol";
 
-/// @title CTF Exchange (Verex v2: adds ERC-1271 order type 3)
+/// @title CTF Exchange (Verex v2: adds ERC-1271 order type 3 and agent order type 4)
 /// @notice Implements logic for trading CTF assets
 /// @author Polymarket
 /// @dev Verex copy of lib/ctf-exchange/src/exchange/CTFExchange.sol (tag 0.0.1, rev 503c0af).
 ///      Renamed so its artifact never clashes with out/CTFExchange.sol/CTFExchange.json, which
 ///      the SDK's sync-abis reads. The EIP-712 domain stays "Polymarket CTF Exchange","1" so
 ///      existing order signing works unchanged; only verifyingContract differs.
-///      The only behaviour changes live in libraries/OrderStructs.sol (POLY_1271 = 3) and
-///      mixins/Signatures.sol (explicit per-type branches, gas-capped ERC-1271 check).
+///      The only behaviour changes live in libraries/OrderStructs.sol (POLY_1271 = 3, AGENT = 4),
+///      mixins/Signatures.sol (explicit per-type branches, gas-capped ERC-1271 check, `setAgent`
+///      and the agent limits) and one line of mixins/Trading.sol `_performOrderChecks`, which
+///      spends an agent's limit on every type-4 fill.
 contract VerexCTFExchange is
     BaseExchange,
     Auth,

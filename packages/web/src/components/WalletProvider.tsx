@@ -399,10 +399,17 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
   // Rising id: a slow response for a wallet you already switched away from
   // must not overwrite a newer one.
   const requestId = React.useRef(0);
+  const currentKey = React.useRef(summaryKey);
+  currentKey.current = summaryKey;
 
   const refresh = React.useCallback(async () => {
     // A Safe / smart account whose address isn't read yet: nothing to fetch.
     if (summaryKey === null || target === null) return;
+    // An action that started under a wallet since left (an order, a cancel)
+    // ends with that wallet's `refresh`. It would take the newest id, drop the
+    // new wallet's answer and leave it on skeletons, with nothing to ask again
+    // (review of PR #30, 2026-12-02). The new wallet fetched its own already.
+    if (summaryKey !== currentKey.current) return;
     const id = ++requestId.current;
     setLoading(true);
     try {

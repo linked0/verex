@@ -417,9 +417,9 @@ export default function PortfolioClient() {
                       {p.marketStatus === "RESOLVED" && (
                         <Badge
                           variant="outline"
-                          className={p.won ? "border-yes text-yes" : "border-no text-no"}
+                          className={p.won === null ? undefined : p.won ? "border-yes text-yes" : "border-no text-no"}
                         >
-                          {t(p.won ? "portfolio.won" : "portfolio.lost")}
+                          {t(p.won === null ? "market.split" : p.won ? "portfolio.won" : "portfolio.lost")}
                         </Badge>
                       )}
                     </div>
@@ -440,8 +440,9 @@ export default function PortfolioClient() {
                   </div>
                   {/* Your own wallet: on a row that pays — a win ($1) or an UMA "Unresolvable" split (50¢), where no row is
                       "won" (review, 2026-12-02). A lost-only redeem pays 0 and still costs gas. One redeem clears both sides
-                      of the market ([1, 2]). */}
-                  {p.marketStatus === "RESOLVED" && isExternal && p.value > 0 && (
+                      of the market ([1, 2]). By price, not value: value is rounded to cents, so a win under half a cent
+                      reads as 0. */}
+                  {p.marketStatus === "RESOLVED" && isExternal && p.price > 0 && (
                     <Button
                       size="sm"
                       disabled={redeeming !== null || !canSign}

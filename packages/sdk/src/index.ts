@@ -135,6 +135,7 @@ export {
 // ABIs (escape hatch for callers that need raw contract access)
 export {
   CTFExchangeAbi,
+  VerexCTFExchangeAbi,
   IConditionalTokensAbi,
   JUSDAbi,
   UmaCtfAdapterAbi,

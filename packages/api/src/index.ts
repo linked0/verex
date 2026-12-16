@@ -41,6 +41,7 @@ import {
   openOrdersByOwner,
   type PlaceOrderRequest,
 } from "./book";
+import { supportsAgentOrders } from "./agent-orders";
 import type { SignedCancelBody } from "./cancel-auth";
 import { CancelRefusedError } from "./order-cancel";
 import "./mm"; // wires the after-fill re-quote hook into the book
@@ -108,6 +109,10 @@ async function smartWalletConfig(chain: ChainCtx) {
   return {
     activeExchange: chain.activeExchangeKind,
     exchanges: { legacy: chain.legacyExchangeAddr, erc1271: chain.exchange1271Addr },
+    // Does the active exchange take agent orders (signature type 4)? Then an
+    // owner approves an agent with `setAgent` on `exchange`, and the agent signs
+    // BUY orders with the owner as the maker.
+    agentOrders: live && (await supportsAgentOrders(chain.exchangeReader(chain.exchangeAddr))),
     // Set on both exchanges (spec T4); null while Safe trading is off.
     safeFactory: chain.safeFactoryAddr,
     // The MetaMask v1.3.0 delegation framework and ERC-4337 contracts sit at
@@ -202,6 +207,7 @@ app.get("/config", async () => {
       nativeSymbol: null,
       activeExchange: null,
       exchanges: null,
+      agentOrders: false,
       safeFactory: null,
       smartAccount: null,
       aa: null,
@@ -471,8 +477,9 @@ app.post("/orders", async (req, reply) => {
 
 // Cancel the unfilled remainder of a resting order. Two forms: a demo wallet
 // sends `{accountIndex}`; an external wallet sends `{address, signature,
-// deadline}`, a CancelOrder signature by the order's maker (cancel-auth.ts:
-// 400 malformed, 401 signature does not authenticate, 403 not the maker).
+// deadline}`, a CancelOrder signature by the order's owner, or by the agent
+// that signed it (cancel-auth.ts: 400 malformed, 401 signature does not
+// authenticate, 403 not theirs).
 // The answer is decided under the order's row lock (order-cancel.ts):
 //   200  `{orderId, status: "CANCELLED", size, sizeFilled, cancelledSize}`;
 //        `sizeFilled` > 0 means part had filled before the cancel took effect

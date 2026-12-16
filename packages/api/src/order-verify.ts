@@ -1,7 +1,7 @@
 // Who may sign a client order, and is the signature real? (spec §2.2–2.5,
 // WP9a; §8 items 14 and 19.)
 //
-// `POST /orders {signedOrder, owner?}` takes three signature types. book.ts
+// `POST /orders {signedOrder, owner?}` takes four signature types. book.ts
 // checks the order's *terms* (token, side, amounts, fee, expiry); this module
 // checks its *signer*, by type, and then asks the exchange itself:
 //
@@ -17,6 +17,12 @@
 //           exchange. The body names the `owner`; the account must be that
 //           owner's counterfactual Hybrid, deployed, not a 7702 EOA, and must
 //           answer `isValidSignature(digest, sig) == 0x1626ba7e`.
+//   type 4  maker = the owner's own account, signer = an agent key the owner
+//           approved on the exchange (`setAgent`), ECDSA by the agent. BUY
+//           only. The maker's code follows the type-0 BUY rule. The approval
+//           must be live, by the exchange and by this server's clock. Whether
+//           its cap covers the order next to the agent's other ones is
+//           agent-orders.ts's check, inside the placement transaction.
 //   type 1  never (Polymarket's proxy wallets; Verex has none).
 //
 // Then, for every type: the nonce must equal `exchange.nonces(maker)`, and
@@ -44,12 +50,14 @@ import {
   isSameAddress,
   recoverOrderSigner,
   type Address,
+  type AgentLimit,
   type ExchangeClient,
   type Hex,
   type Order as SignedOrder,
 } from "@verex/sdk";
 import type { ActiveExchangeKind } from "./chain";
 import { hybridAddressFor } from "./aa-account";
+import { readAgentLimit } from "./agent-orders";
 
 /// ERC-1271 magic value: `bytes4(keccak256("isValidSignature(bytes32,bytes)"))`.
 export const ERC1271_MAGIC = "0x1626ba7e";
@@ -76,18 +84,23 @@ export interface OrderVerifyReader {
   probeErc1155Receiver(account: Address, operator: Address, tokenId: bigint): Promise<boolean>;
   /// The HybridDeleGator address `owner` controls (aa-account.ts).
   hybridAddressFor(owner: Address): Promise<Address>;
+  /// What `maker` still allows `agent` on this exchange, or null when the
+  /// exchange has no agent orders.
+  agentLimit(exchange: Address, maker: Address, agent: Address): Promise<AgentLimit | null>;
 }
 
 export interface VerifyOrderContext {
   /// The exchange the order must be signed for: the active one.
   exchange: Address;
   chainId: number;
-  /// Which exchange is active; type 3 needs "erc1271".
+  /// Which exchange is active; types 3 and 4 need "erc1271".
   activeExchangeKind: ActiveExchangeKind;
-  /// The body's `owner` (type 3 only; for types 0 and 2 it must match the
+  /// The body's `owner` (type 3 only; for types 0, 2 and 4 it must match the
   /// owner the order implies, when sent).
   owner?: unknown;
   reader: OrderVerifyReader;
+  /// Unix seconds, for the tests. Default: this server's clock.
+  nowSec?: number;
 }
 
 export interface VerifiedSigner {
@@ -126,21 +139,7 @@ export async function verifyOrderSignature(
     case SignatureType.EOA: {
       if (!isSameAddress(maker, signer)) throw badOrder("maker and signer must match for signatureType 0");
       await requireEcdsa(order, domain, signer);
-      if (isBuy) {
-        // §8 item 14: the delegate allowlist guards the account that receives
-        // ERC-1155 tokens. A SELL maker never receives them.
-        const code = await reader.getCode(maker);
-        if (!isAllowedEoaCode(code)) {
-          const delegate = delegateOf(code);
-          throw badOrder(
-            delegate
-              ? `maker is 7702-delegated to an unknown smart-account delegate ${delegate}; ` +
-                  "only MetaMask's EIP7702StatelessDeleGator may receive outcome tokens"
-              : "maker has contract code; signatureType 0 is for an EOA (plain or 7702)",
-          );
-        }
-        if (!isEmptyCode(code)) await requireReceiver(reader, maker, exchange, order.tokenId);
-      }
+      if (isBuy) await requireEoaReceiver(reader, maker, exchange, order);
       owner = maker;
       break;
     }
@@ -193,11 +192,41 @@ export async function verifyOrderSignature(
       break;
     }
 
+    case SignatureType.AGENT: {
+      const noAgents = "signatureType 4 needs an exchange with agent orders, and the active one has none";
+      if (ctx.activeExchangeKind !== "erc1271") throw badOrder(noAgents);
+      // `validateOrder` can't see these two: the exchange refuses a sell only
+      // in the fill, when a counterparty is already matched.
+      if (!isBuy) throw badOrder("side must be BUY for signatureType 4: an agent may not sell");
+      if (isSameAddress(maker, signer)) {
+        throw badOrder("maker and signer must differ for signatureType 4; an owner signs signatureType 0");
+      }
+      await requireEcdsa(order, domain, signer);
+      await requireEoaReceiver(reader, maker, exchange, order);
+      const limit = await reader.agentLimit(exchange, maker, signer);
+      if (limit === null) throw badOrder(noAgents);
+      if (limit.remaining === 0n) {
+        throw badOrder(
+          limit.expiry === 0n
+            ? `maker ${maker} has not approved agent ${signer} on this exchange (setAgent)`
+            : `the cap ${maker} gave agent ${signer} is used up`,
+        );
+      }
+      // The exchange compares the expiry with the block's time. A local fork's
+      // last block can be hours old, so `validateOrder` below would still pass:
+      // compare with the real clock too. Like the exchange, the expiry's own
+      // second still counts.
+      const now = BigInt(ctx.nowSec ?? Math.floor(Date.now() / 1000));
+      if (limit.expiry < now) throw badOrder(`the approval of agent ${signer} expired at ${limit.expiry} (unix seconds)`);
+      owner = maker;
+      break;
+    }
+
     default:
       throw badOrder(`signatureType ${String(order.signatureType)} is not supported`);
   }
 
-  // Types 0 and 2 imply their owner; a body that names a different one is
+  // Types 0, 2 and 4 imply their owner; a body that names a different one is
   // confused about which account it is trading from.
   if (
     order.signatureType !== SignatureType.POLY_1271 &&
@@ -259,6 +288,28 @@ async function requireEcdsa(
   if (!isSameAddress(recovered, signer)) {
     throw badOrder(`signature recovers to ${recovered}, not ${signer}`);
   }
+}
+
+/// A BUY whose maker is an EOA (types 0 and 4). §8 item 14: the delegate
+/// allowlist guards the account that receives ERC-1155 tokens, so a SELL maker
+/// doesn't need it.
+async function requireEoaReceiver(
+  reader: OrderVerifyReader,
+  maker: Address,
+  exchange: Address,
+  order: SignedOrder,
+): Promise<void> {
+  const code = await reader.getCode(maker);
+  if (!isAllowedEoaCode(code)) {
+    const delegate = delegateOf(code);
+    throw badOrder(
+      delegate
+        ? `maker is 7702-delegated to an unknown smart-account delegate ${delegate}; ` +
+            "only MetaMask's EIP7702StatelessDeleGator may receive outcome tokens"
+        : `maker has contract code; signatureType ${order.signatureType} is for an EOA (plain or 7702)`,
+    );
+  }
+  if (!isEmptyCode(code)) await requireReceiver(reader, maker, exchange, order.tokenId);
 }
 
 async function requireReceiver(
@@ -366,5 +417,6 @@ export function chainOrderReader(chain: {
     probeErc1155Receiver: (account, operator, tokenId) =>
       probeErc1155Receiver(publicClient, account, operator, tokenId),
     hybridAddressFor: (owner) => hybridAddressFor(owner),
+    agentLimit: (exchange, maker, agent) => readAgentLimit(chain.exchangeReader(exchange), maker, agent),
   };
 }

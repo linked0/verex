@@ -8,6 +8,7 @@ import { formatUnits, getAddress, parseEventLogs, type Hex } from "viem";
 import type { Prisma } from "@prisma/client";
 import { prisma } from "./db";
 import { account, loadChain } from "./chain";
+import { redemptionOf, splitSides } from "./redeem-burns";
 import { enqueueJob, registerHandler } from "./worker";
 import { checksumAddress, type Address } from "@verex/sdk";
 
@@ -377,12 +378,13 @@ export async function recordExternalRedeem(
   if (!market) throw httpError("market not found", 404);
   if (market.status !== "RESOLVED") throw httpError("market is not resolved yet", 400);
 
-  const already = await prisma.trade.findFirst({
+  // Summed: a split redeem is one row per side.
+  const already = await prisma.trade.aggregate({
     where: { marketId: market.id, user: holder, side: "REDEEM", txHash },
-    select: { jusdAmount: true },
+    _sum: { jusdAmount: true },
   });
-  if (already) {
-    return { slug: market.slug, jusdReceived: Number(already.jusdAmount), txHash, recorded: false };
+  if (already._sum.jusdAmount !== null) {
+    return { slug: market.slug, jusdReceived: Number(already._sum.jusdAmount), txHash, recorded: false };
   }
 
   const receipt = await chain.publicClient.getTransactionReceipt({ hash: txHash });
@@ -406,32 +408,39 @@ export async function recordExternalRedeem(
   // a trade: recording it would add a $0 REDEEM that reads as a full loss in realized P&L (review, 2026-12-02).
   if (payout === 0) return { slug: market.slug, jusdReceived: 0, txHash, recorded: false };
 
-  // One row. For a winner, on the winning outcome at $1 a token. For an UMA "Unresolvable" split there is no
-  // resolvedOutcomeId (resolveMarketFromUma) and every token pays 50¢: the row goes on the first outcome at 0.5 —
-  // the event carries only the total, so how the burned tokens divided between Yes and No is not recoverable here.
-  // Before 2026-12-02 a split threw "market has no resolved outcome" after the event was verified, so an external
-  // holder's split redeem could never be recorded.
-  //
-  // The demo-wallet path snapshots every held outcome *before* burning, so it can also record the losing side at
-  // payout 0. Here the burn already happened, so a losing-side holding is not reconstructable after the fact —
-  // a real difference in what the history shows, not a rounding detail.
+  const row = { marketId: market.id, user: holder, side: "REDEEM", txHash, settlement: "CONFIRMED" } as const;
+
+  // An UMA "Unresolvable" split: no resolvedOutcomeId (resolveMarketFromUma) and every token pays 50¢. One row per
+  // side held, so each is measured against what that side cost; the sides come from the burns in this receipt
+  // (redeem-burns.ts). createMany is one statement, so a report never leaves half of them.
+  if (!market.resolvedOutcomeId) {
+    const sides = splitSides({
+      logs: receipt.logs,
+      ctf: chain.ctfAddr,
+      holder,
+      redemptionLogIndex: redemption.logIndex,
+      payout: redemption.args.payout,
+      outcomes: market.outcomes,
+    });
+    if (!sides) throw httpError(`the tokens burned in ${txHash} don't add up to its payout for this market`, 400);
+    await prisma.trade.createMany({
+      data: sides.map((s) => ({
+        ...row,
+        outcomeId: s.outcomeId,
+        jusdAmount: formatUnits(s.paid, 6),
+        tokenAmount: formatUnits(s.burned, 6),
+        price: 0.5,
+      })),
+    });
+    return { slug: market.slug, jusdReceived: payout, txHash, recorded: true };
+  }
+
+  // A winner: one row, on the winning outcome at $1 a token. The demo-wallet path also records a losing side it
+  // burned, at payout 0; this one doesn't, so the history shows the two kinds of wallet differently.
   const winning = market.outcomes.find((o) => o.id === market.resolvedOutcomeId);
-  const split = !market.resolvedOutcomeId;
-  const rowOutcome = winning ?? (split ? [...market.outcomes].sort((a, b) => a.sortOrder - b.sortOrder)[0] : undefined);
-  if (!rowOutcome) throw httpError("market has no resolved outcome", 400);
-  const price = winning ? 1 : 0.5;
+  if (!winning) throw httpError("market has no resolved outcome", 400);
   await prisma.trade.create({
-    data: {
-      marketId: market.id,
-      outcomeId: rowOutcome.id,
-      user: holder,
-      side: "REDEEM",
-      jusdAmount: payout,
-      tokenAmount: payout / price,
-      price,
-      txHash,
-      settlement: "CONFIRMED",
-    },
+    data: { ...row, outcomeId: winning.id, jusdAmount: payout, tokenAmount: payout, price: 1 },
   });
 
   return { slug: market.slug, jusdReceived: payout, txHash, recorded: true };
@@ -440,8 +449,9 @@ export async function recordExternalRedeem(
 export interface RedeemResult {
   jobId: string;
   slug: string;
-  /// What the winning tokens should pay out (winning balance × $1) — the
-  /// job writes the exact number once the chain confirms.
+  /// What the tokens should pay out (winning balance × $1, or 50¢ a token on
+  /// both sides when nobody won) — the job writes the exact number once the
+  /// chain confirms.
   expectedJusd: number;
   settlement: "PENDING";
 }
@@ -517,14 +527,14 @@ export async function redeemPosition(req: RedeemRequest): Promise<RedeemResult> 
   if (!market) throw httpError("market not found", 404);
   if (market.status !== "RESOLVED") throw httpError("market is not resolved yet", 400);
 
-  // Expected payout: winning-outcome balance × $1 (read-only, fast).
+  // Expected payout (read-only, fast).
   const user = account(req.accountIndex).address as Address;
-  const winning = market.outcomes.find((o) => o.id === market.resolvedOutcomeId);
-  let expectedJusd = 0;
-  if (winning) {
-    const bal = await chain.ctAs(0).balanceOf(user, BigInt(winning.tokenId));
-    expectedJusd = Number(formatUnits(bal, 6));
-  }
+  const balances = await chain.ctAs(0).balanceOfBatch(user, market.outcomes.map((o) => BigInt(o.tokenId)));
+  const expected = market.outcomes.reduce(
+    (sum, o, i) => sum + redemptionOf(market.resolvedOutcomeId, o.id, balances[i] ?? 0n).paid,
+    0n,
+  );
+  const expectedJusd = Number(formatUnits(expected, 6));
 
   const existing = await prisma.chainJob.findFirst({
     where: {
@@ -559,15 +569,11 @@ registerHandler("REDEEM", {
 
     // Snapshot per-outcome holdings before the burn — becomes the REDEEM
     // trade rows (portfolio history / realized P&L).
-    const held = [] as { outcomeId: string; tokens: number; payout: number }[];
+    const held = [] as { outcomeId: string; tokens: bigint; price: number; paid: bigint }[];
     for (const o of market.outcomes) {
       const bal = await userCt.balanceOf(user, BigInt(o.tokenId));
       if (bal > 0n) {
-        held.push({
-          outcomeId: o.id,
-          tokens: Number(formatUnits(bal, 6)),
-          payout: market.resolvedOutcomeId === o.id ? 1 : 0,
-        });
+        held.push({ outcomeId: o.id, tokens: bal, ...redemptionOf(market.resolvedOutcomeId, o.id, bal) });
       }
     }
     if (held.length === 0) return { txHashes: [], jusdReceived: 0 };
@@ -582,9 +588,9 @@ registerHandler("REDEEM", {
         outcomeId: h.outcomeId,
         user,
         side: "REDEEM" as const,
-        jusdAmount: Number((h.tokens * h.payout).toFixed(6)),
-        tokenAmount: h.tokens,
-        price: h.payout,
+        jusdAmount: formatUnits(h.paid, 6),
+        tokenAmount: formatUnits(h.tokens, 6),
+        price: h.price,
         txHash,
         settlement: "CONFIRMED" as const,
       })),

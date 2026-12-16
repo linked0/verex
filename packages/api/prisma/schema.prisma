@@ -287,13 +287,13 @@ model Order {
   // rows. Addresses are stored checksummed; compare case-insensitively.
 
   /// The order's `signer` field: maker itself for types 0 and 3, the owner EOA
-  /// for type 2 (maker = the owner's Safe).
+  /// for type 2 (maker = the owner's Safe), the agent key for type 4.
   signer        String?
-  /// The EOA that controls the order: the maker for type 0, the signer for
+  /// The EOA that controls the order: the maker for types 0 and 4, the signer for
   /// type 2, the verified owner for type 3 (where signer = maker = the
   /// account). Self-match exclusion and signed cancels key on it.
   owner         String?
-  /// 0 = EOA (plain or 7702), 2 = POLY_GNOSIS_SAFE, 3 = POLY_1271.
+  /// 0 = EOA (plain or 7702), 2 = POLY_GNOSIS_SAFE, 3 = POLY_1271, 4 = AGENT.
   signatureType Int     @default(0)
   /// The exchange the order was signed for (its EIP-712 verifyingContract).
   /// Null means the legacy exchange A (ChainConfig.exchangeAddr). Matching and
