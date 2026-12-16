@@ -4,7 +4,7 @@ pragma solidity ^0.8.10;
 import { IERC1271 } from "openzeppelin-contracts/interfaces/IERC1271.sol";
 import { ECDSA } from "openzeppelin-contracts/utils/cryptography/ECDSA.sol";
 
-import { SignatureType, Order } from "../libraries/OrderStructs.sol";
+import { SignatureType, Order, Side, AgentLimit } from "../libraries/OrderStructs.sol";
 
 import { ISignatures } from "../interfaces/ISignatures.sol";
 
@@ -15,13 +15,29 @@ import { PolyFactoryHelper } from "./PolyFactoryHelper.sol";
 /// @dev Verex changes from upstream: every signature type has an explicit branch and anything
 ///      else returns false; POLY_PROXY / POLY_GNOSIS_SAFE return false (instead of reverting on a
 ///      call to a codeless address) while their factory is unset; new POLY_1271 (type 3) asks the
-///      maker contract through a gas-capped ERC-1271 staticcall.
+///      maker contract through a gas-capped ERC-1271 staticcall; new AGENT (type 4) accepts a key
+///      the maker approved with `setAgent`, and keeps that approval's remaining cap.
 abstract contract Signatures is ISignatures, PolyFactoryHelper {
     /// @notice Gas forwarded to a maker's ERC-1271 `isValidSignature`. Caps what a hostile maker
     ///         can burn of the operator's matchOrders gas.
     uint256 internal constant ERC1271_GAS_CAP = 200_000;
 
+    /// @notice maker => agent => what the maker still lets that agent spend (type 4)
+    mapping(address => mapping(address => AgentLimit)) public agentLimits;
+
     constructor(address _proxyFactory, address _safeFactory) PolyFactoryHelper(_proxyFactory, _safeFactory) { }
+
+    /// @notice Lets `agent` sign BUY orders that spend the caller's collateral, up to `cap` in total
+    ///         and until `expiry`. Replaces the caller's previous limit for that agent. The caller
+    ///         is always the maker: nobody can set a limit on someone else's account.
+    /// @param agent   - The agent key's address
+    /// @param cap     - Collateral the agent may spend in total. 0 removes the approval
+    /// @param expiry  - Last timestamp at which the approval is valid
+    function setAgent(address agent, uint128 cap, uint64 expiry) external {
+        if (cap == 0) expiry = 0; // nothing of the entry stays behind
+        agentLimits[msg.sender][agent] = AgentLimit({ remaining: cap, expiry: expiry });
+        emit AgentSet(msg.sender, agent, cap, expiry);
+    }
 
     /// @notice Validates the signature of an order
     /// @param orderHash - The hash of the order
@@ -38,6 +54,7 @@ abstract contract Signatures is ISignatures, PolyFactoryHelper {
     ///                           For signature type EOA, this MUST be the same as the signer address.
     ///                           For signature types POLY_PROXY and POLY_GNOSIS_SAFE, this is the address of the proxy or the safe
     ///                           For signature type POLY_1271, this MUST be the same as the signer address (the account)
+    ///                           For signature type AGENT, this is the maker that approved the signer with setAgent
     /// @param structHash       - The hash of the struct being verified
     /// @param signature        - The signature to be verified
     /// @param signatureType    - The signature type to be verified
@@ -56,6 +73,8 @@ abstract contract Signatures is ISignatures, PolyFactoryHelper {
             return verifyPolySafeSignature(signer, associated, structHash, signature);
         } else if (signatureType == SignatureType.POLY_1271) {
             return verify1271Signature(signer, associated, structHash, signature);
+        } else if (signatureType == SignatureType.AGENT) {
+            return verifyAgentSignature(signer, associated, structHash, signature);
         }
         return false;
     }
@@ -156,5 +175,44 @@ abstract contract Signatures is ISignatures, PolyFactoryHelper {
             }
         }
         return success && magic == bytes32(IERC1271.isValidSignature.selector);
+    }
+
+    /// @notice Verifies an order signed by an agent key the maker approved (Verex, type 4)
+    // Verifies that:
+    // 1) the signer is not the maker (the maker's own orders are type 0)
+    // 2) the maker's approval of the signer has not expired and has some cap left
+    // 3) the ECDSA signature is the signer's
+    /// @dev View only, so it cannot know how much a fill will spend, and it does not look at the
+    ///      side: both are checked by `_spendAgentLimit` when the order is filled. An order that
+    ///      passes `validateOrder` can therefore still revert in a fill.
+    /// @param signer      - Address of the agent key
+    /// @param maker       - Address of the maker, whose collateral is spent
+    /// @param structHash  - The hash of the struct being verified
+    /// @param signature   - The signature to be verified
+    function verifyAgentSignature(address signer, address maker, bytes32 structHash, bytes memory signature)
+        internal
+        view
+        returns (bool)
+    {
+        if (signer == maker) return false;
+        AgentLimit memory limit = agentLimits[maker][signer];
+        if (limit.remaining == 0 || limit.expiry < block.timestamp) return false;
+        return verifyECDSASignature(signer, structHash, signature);
+    }
+
+    /// @notice Subtracts a fill of a type-4 order from its agent's limit, or reverts
+    /// @dev Only called from the fill path, after the order is validated. For a BUY the making
+    ///      amount is collateral. A taker that gets a better price is refunded after this, and the
+    ///      refund is not given back to the cap.
+    /// @param order   - The order being filled
+    /// @param making  - The amount being filled, in terms of the maker amount
+    function _spendAgentLimit(Order memory order, uint256 making) internal override {
+        if (order.side != Side.BUY) revert AgentOrderNotBuy();
+        AgentLimit storage limit = agentLimits[order.maker][order.signer];
+        uint128 remaining = limit.remaining;
+        if (making > remaining) revert AgentLimitExceeded();
+        // casting to 'uint128' is safe because making <= remaining, which is a uint128
+        // forge-lint: disable-next-line(unsafe-typecast)
+        limit.remaining = remaining - uint128(making);
     }
 }
