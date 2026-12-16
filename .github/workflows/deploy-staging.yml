@@ -94,6 +94,7 @@ jobs:
             --project "$PROJECT_ID" --format='value(connectionName)')
           echo "conn_name=$CONN_NAME" >> "$GITHUB_OUTPUT"
           echo "image=${REGION}-docker.pkg.dev/${PROJECT_ID}/${AR_REPO}/api:${DB_NAME}" >> "$GITHUB_OUTPUT"
+          echo "web_image=${REGION}-docker.pkg.dev/${PROJECT_ID}/${AR_REPO}/web:${DB_NAME}" >> "$GITHUB_OUTPUT"
 
           DB_URL=$(gcloud secrets versions access latest \
             --secret="verex-database-url-${DB_NAME}" --project "$PROJECT_ID")
@@ -121,7 +122,9 @@ jobs:
           # migrate deploy only. NEVER seed.ts — see the header comment.
           pnpm --filter @verex/api exec prisma migrate deploy
 
-      - name: Build API image
+      # Both images before either deploy: a web build that fails then leaves the
+      # running pair alone, instead of a new API behind an old web.
+      - name: Build API and web images
         run: |
           set -euo pipefail
           gcloud artifacts repositories describe "$AR_REPO" \
@@ -137,21 +140,26 @@ jobs:
           # exits 1 while the build keeps running server-side (run 4's failure).
           # Polling only needs cloudbuild.builds.get, which the builds.editor
           # role already carries. Logs stay available in the Cloud Console.
-          BUILD_ID=$(gcloud builds submit --config cloudbuild-api.yaml \
-            --project "$PROJECT_ID" \
-            --substitutions "_IMAGE=${{ steps.cfg.outputs.image }}" \
-            --async --format='value(id)' .)
-          echo "build: $BUILD_ID"
-          while :; do
-            STATUS=$(gcloud builds describe "$BUILD_ID" \
-              --project "$PROJECT_ID" --format='value(status)')
-            echo "  $STATUS"
-            case "$STATUS" in
-              SUCCESS) break;;
-              QUEUED|PENDING|WORKING) sleep 15;;
-              *) echo "Cloud Build ended: $STATUS"; exit 1;;
-            esac
-          done
+          build() { # <cloudbuild config> <image>
+            local id status
+            id=$(gcloud builds submit --config "$1" \
+              --project "$PROJECT_ID" \
+              --substitutions "_IMAGE=$2" \
+              --async --format='value(id)' .)
+            echo "$1: $id"
+            while :; do
+              status=$(gcloud builds describe "$id" \
+                --project "$PROJECT_ID" --format='value(status)')
+              echo "  $status"
+              case "$status" in
+                SUCCESS) break;;
+                QUEUED|PENDING|WORKING) sleep 15;;
+                *) echo "Cloud Build ended: $status"; exit 1;;
+              esac
+            done
+          }
+          build cloudbuild-api.yaml "${{ steps.cfg.outputs.image }}"
+          build cloudbuild-web.yaml "${{ steps.cfg.outputs.web_image }}"
 
       - name: Deploy API
         id: api
@@ -172,7 +180,8 @@ jobs:
         id: web
         run: |
           set -euo pipefail
-          gcloud run deploy "$SERVICE_WEB" --source packages/web \
+          gcloud run deploy "$SERVICE_WEB" \
+            --image "${{ steps.cfg.outputs.web_image }}" \
             --region "$REGION" --project "$PROJECT_ID" \
             --set-env-vars "API_URL=${{ steps.api.outputs.url }},TELEGRAM_CHAT_ID=${TELEGRAM_CHAT_ID}" \
             --set-secrets "TELEGRAM_BOT_TOKEN=verex-telegram-bot-token-${DB_NAME}:latest" \

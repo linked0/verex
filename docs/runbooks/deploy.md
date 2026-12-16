@@ -260,8 +260,9 @@ cast balance $(cast wallet address $VEREX_OPERATOR_KEY) --rpc-url $VEREX_RPC_URL
 
 Then run the environment's deploy command (table above). First run, in order: enables
 APIs → creates the Cloud SQL instance + DB + `DATABASE_URL` secret → migrates → seeds
-(**one-time, ~32 on-chain txs, several minutes**) → builds the API image (repo-root
-workspace build) → deploys the API service, then the web service wired to it.
+(**one-time, ~32 on-chain txs, several minutes**) → builds the API and web images
+(repo-root workspace builds) → deploys the API service, then the web service wired to it.
+Nothing is deployed until both images are built.
 
 There is **no separate seed command by design**: the seed
 (`packages/api/prisma/seed.ts`) runs *inside* `deploy.sh` — it tunnels to the new DB
