@@ -20,17 +20,24 @@ import { useWallet } from "@/components/WalletProvider";
 import { cancelOrderSigned, getOpenOrdersByAddress, type OpenOrder } from "@/lib/api";
 import { accountKey, actionErrorText, adapterFor, canSignFor, capabilitiesFor, kindContext } from "@/lib/wallet-kinds";
 
-export function OpenOrders({
-  slug,
-  reloadKey = 0,
-  onChanged,
-}: {
+type OpenOrdersProps = {
   /// One market's orders; omitted = every market (portfolio).
   slug?: string;
   /// Bump to re-read (after placing an order).
   reloadKey?: number;
   onChanged?: () => void;
-}) {
+};
+
+/// One list per trading account and market. After a switch, a read or a cancel
+/// still running for the previous account finishes into a list that is gone,
+/// so its orders and its message never show under the new one (review of
+/// PR #30, 2026-12-02).
+export function OpenOrders(props: OpenOrdersProps) {
+  const { address } = useWallet();
+  return <OpenOrderList key={`${address ?? ""}|${props.slug ?? ""}`} {...props} />;
+}
+
+function OpenOrderList({ slug, reloadKey = 0, onChanged }: OpenOrdersProps) {
   const { address, provider, owner, tradingAccount } = useWallet();
   const { t } = useLocale();
   const [orders, setOrders] = React.useState<OpenOrder[] | null>(null);
@@ -42,10 +49,13 @@ export function OpenOrders({
   // eslint-disable-next-line react-hooks/exhaustive-deps -- `acctKey` describes `tradingAccount`
   const account = React.useMemo(() => tradingAccount, [acctKey]);
 
+  // Rising id: of two reads of this list, the one asked for last wins.
+  const requestId = React.useRef(0);
   const load = React.useCallback(async () => {
     if (!address) return;
+    const id = ++requestId.current;
     const rows = await getOpenOrdersByAddress(address, slug);
-    setOrders(rows);
+    if (id === requestId.current) setOrders(rows);
   }, [address, slug]);
 
   React.useEffect(() => {

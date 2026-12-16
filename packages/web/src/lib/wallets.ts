@@ -83,16 +83,27 @@ export class WalletStepError extends Error {
   }
 }
 
+/// Codes that only say "something failed": -32603 "internal error", which
+/// MetaMask Mobile puts around the real error, and viem's -1 for "no code".
+const WRAPPER_CODES = new Set([-32603, -1]);
+
 /// EIP-1193 error code, wherever the wallet or viem put it. MetaMask Mobile
-/// nests it in `data.originalError`; viem keeps the provider's error as `cause`.
+/// nests it in `data.originalError`; viem keeps the provider's error as `cause`
+/// and repeats its code. So a wrapper's own code is the answer only when
+/// nothing further in says more: read first, it hid a 4902 (the chain was never
+/// added) and a 4001 (a cancel read as a failure; review of PR #30, 2026-12-02).
 export function walletErrorCode(e: unknown): number | undefined {
+  let wrapper: number | undefined;
   let cur: any = e;
   for (let depth = 0; cur && depth < 5; depth++) {
-    if (typeof cur.code === "number") return cur.code;
-    if (typeof cur.data?.originalError?.code === "number") return cur.data.originalError.code;
+    for (const code of [cur.data?.originalError?.code, cur.code]) {
+      if (typeof code !== "number") continue;
+      if (!WRAPPER_CODES.has(code)) return code;
+      wrapper ??= code;
+    }
     cur = cur.cause;
   }
-  return undefined;
+  return wrapper;
 }
 
 /// 4001 is the standard "user rejected". The Jayverse extension sends only
