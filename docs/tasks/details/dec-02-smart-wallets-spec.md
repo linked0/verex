@@ -1380,11 +1380,17 @@ Checked read-only on 2026-12-14 10:30 KST: `verex-api-prod` serves `chainId 3133
 
 All P3 code is on `claude/verex-p3-devnet` (worktree `~/work/verex-wt-p3`; merged tree: sdk/api/web `tsc` clean, API 289/290, web 125/125, redeploy self-test 12/12). Not pushed.
 
+**2026-12-16:** PR #32, retargeted at `main` and tested together with that day's fixes and the agent-key change to exchange B, which the 12-14 rehearsal predates. The redeploy, the recording, the seed and the gasless flow were all rehearsed on a private chain 313370 (log: [2026-12-16](../../history/2026-12-16.md)). Nothing is deployed.
+
 **P3-LAUNCH, in order, when jay says go:**
 1. Top up the prod operator from the devnet faucet: it holds 0.0688 ETH and the script's guard needs 0.2.
 2. `./scripts/devnet-redeploy.sh --rpc https://devnet.jaylabs.xyz/rpc --dry-run`, then without `--dry-run` (runbook §11.4), and commit `deployments.json`.
 3. Create the relayer key in Secret Manager and fund it from the faucet (§11.5).
 4. `./scripts/deploy-prod.sh` (a real seed: it wipes and recreates the prod markets on the new CTF), then §11.7.
+
+Before step 1, check that the devnet answers (`cast chain-id --rpc-url https://devnet.jaylabs.xyz/rpc`): on 2026-12-16 its node hung. Before step 4:
+- Pick new closing dates in `seed.ts`. 23 of its 31 markets are past theirs, so they come up closed and without a book.
+- The demo wallets need devnet ETH (0.01 each is enough). The seed stops at `[2b]` without it, after the operator's setup transactions.
 
 **Follow-ups (not blocking the launch):**
 - Web: the trade panels don't read `tradingEnabled` yet; the banner explains and the API refuses with 503.
