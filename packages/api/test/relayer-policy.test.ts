@@ -1,5 +1,5 @@
-// Relayer policy (src/relayer/policy.ts): the per-subject rate limit, the
-// rolling 24-hour budget, the four inner-call decoders and the allowlist they
+// Relayer policy (src/relayer/policy.ts): the per-subject rate limit and
+// daily cap, the rolling 24-hour budget, the four inner-call decoders and the allowlist they
 // feed. Pure — no database, no chain. Run: `pnpm --filter @verex/api test`.
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -10,14 +10,17 @@ import {
   DEFAULT_DAILY_GAS_WEI,
   DEFAULT_ONBOARD_PER_HOUR,
   DEFAULT_RATE_PER_MIN,
+  DEFAULT_SUBJECT_DAILY,
   KIND_BUDGET_PCT,
   RelayError,
   allowCall,
   assertAllowedCall,
   assertBudget,
+  assertSubjectDaily,
   budgetLeft,
   budgetSpent,
   checkRate,
+  checkSubjectDaily,
   decodeErc20Approve,
   decodeErc20Transfer,
   decodeRedeemPositions,
@@ -124,6 +127,47 @@ test("budgetLeft: real cost when mined, the charged upper bound until then", () 
   assert.equal(budgetLeft(spends, NOW, 1_000n), 1_000n - 100n - 300n - 50n - 7n);
 });
 
+// ── P3 (D4): the per-subject daily cap ──────────────────────────────────────
+
+test("checkSubjectDaily: up to perDay spends per subject in a rolling 24 hours; older, other subjects and case don't matter", () => {
+  const day = 24 * 3600;
+  // 29 spends spread over the last day (none in the last minute), plus noise.
+  const spends: SpendLike[] = Array.from({ length: 29 }, (_, i) => ({ subject: OWNER, createdAt: secAgo(120 + i * 2_900) }));
+  spends.push({ subject: OWNER, createdAt: secAgo(day + 1) }); // aged out
+  spends.push({ subject: STRANGER, createdAt: secAgo(10) }); // someone else
+  assert.deepEqual(checkSubjectDaily(spends, OWNER, NOW, 30), { ok: true, used: 29, limit: 30, retryAfterSec: 0 });
+  // The 30th (upper-case subject) fills it: the next is refused, though the per-minute rate is far from full.
+  spends.push({ subject: OWNER.toUpperCase().replace("0X", "0x"), createdAt: secAgo(5) });
+  const v = checkSubjectDaily(spends, OWNER.toLowerCase(), NOW, 30);
+  assert.equal(v.ok, false);
+  assert.equal(v.used, 30);
+  assert.equal(checkRate(spends, OWNER, NOW, 6).ok, true, "the minute rate alone would let it through");
+  // A slot frees when the oldest in-window spend (120 + 28 × 2900 s ago) turns 24 h old.
+  assert.equal(v.retryAfterSec, day - (120 + 28 * 2_900));
+  assert.deepEqual(checkSubjectDaily([], OWNER, NOW, DEFAULT_SUBJECT_DAILY), { ok: true, used: 0, limit: 30, retryAfterSec: 0 });
+});
+
+test("assertSubjectDaily: a 429 rateLimited RelayError naming the cap and the wait; nothing below the cap", () => {
+  const spends: SpendLike[] = [
+    { subject: OWNER, createdAt: secAgo(23 * 3600 + 59 * 60) }, // ages out in 60 s
+    { subject: OWNER, createdAt: secAgo(3600) },
+  ];
+  assert.doesNotThrow(() => assertSubjectDaily(spends, OWNER, NOW, 3));
+  assert.doesNotThrow(() => assertSubjectDaily(spends, STRANGER, NOW, 1));
+  const refused = (perDay: number, list: SpendLike[], wait: RegExp) =>
+    assert.throws(
+      () => assertSubjectDaily(list, OWNER, NOW, perDay),
+      (e: unknown) =>
+        e instanceof RelayError &&
+        e.code === "rateLimited" &&
+        e.statusCode === 429 &&
+        new RegExp(`daily cap: ${perDay} sponsored actions per owner in 24 hours — try again in ${wait.source}$`).test(e.message),
+    );
+  refused(2, spends, /1 min/);
+  refused(1, [{ subject: OWNER, createdAt: secAgo(23 * 3600 + 59 * 60 + 15) }], /45s/);
+  refused(1, [{ subject: OWNER, createdAt: secAgo(3600) }], /23 h 0 min/);
+});
+
 test("budgetLeft: the window is a rolling 24 hours, and it never goes negative", () => {
   const day = 24 * 3600;
   const spends: SpendLike[] = [
@@ -137,16 +181,32 @@ test("budgetLeft: the window is a rolling 24 hours, and it never goes negative",
 });
 
 test("relayerLimits: env values, else the defaults", () => {
-  const defaults = { ratePerMin: DEFAULT_RATE_PER_MIN, dailyGasWei: DEFAULT_DAILY_GAS_WEI, onboardPerHour: DEFAULT_ONBOARD_PER_HOUR };
+  const defaults = {
+    ratePerMin: DEFAULT_RATE_PER_MIN,
+    subjectDaily: DEFAULT_SUBJECT_DAILY,
+    dailyGasWei: DEFAULT_DAILY_GAS_WEI,
+    onboardPerHour: DEFAULT_ONBOARD_PER_HOUR,
+  };
   assert.deepEqual(relayerLimits({}), defaults);
   assert.deepEqual(
-    relayerLimits({ VEREX_RELAYER_RATE_PER_MIN: "3", VEREX_RELAYER_DAILY_GAS_WEI: "5000000000000000", VEREX_RELAYER_ONBOARD_PER_HOUR: "5" }),
-    { ratePerMin: 3, dailyGasWei: 5_000_000_000_000_000n, onboardPerHour: 5 },
+    relayerLimits({
+      VEREX_RELAYER_RATE_PER_MIN: "3",
+      VEREX_RELAYER_SUBJECT_DAILY: " 12\n",
+      VEREX_RELAYER_DAILY_GAS_WEI: "5000000000000000",
+      VEREX_RELAYER_ONBOARD_PER_HOUR: "5",
+    }),
+    { ratePerMin: 3, subjectDaily: 12, dailyGasWei: 5_000_000_000_000_000n, onboardPerHour: 5 },
   );
   assert.deepEqual(
-    relayerLimits({ VEREX_RELAYER_RATE_PER_MIN: "0", VEREX_RELAYER_DAILY_GAS_WEI: "1e18", VEREX_RELAYER_ONBOARD_PER_HOUR: "-1" }),
+    relayerLimits({
+      VEREX_RELAYER_RATE_PER_MIN: "0",
+      VEREX_RELAYER_SUBJECT_DAILY: "ten",
+      VEREX_RELAYER_DAILY_GAS_WEI: "1e18",
+      VEREX_RELAYER_ONBOARD_PER_HOUR: "-1",
+    }),
     defaults,
   );
+  assert.equal(DEFAULT_SUBJECT_DAILY, 30);
   assert.equal(DEFAULT_DAILY_GAS_WEI, 10n ** 18n);
   assert.equal(DEFAULT_ONBOARD_PER_HOUR, 20);
   assert.equal(BIGINT_MAX, 2n ** 63n - 1n);

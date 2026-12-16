@@ -113,6 +113,7 @@ import {
   RelayError,
   allowCall,
   assertBudget,
+  assertSubjectDaily,
   checkRate,
   decodeRedeemPositions,
   relayerLimits,
@@ -765,7 +766,8 @@ export interface SponsorLedger {
   /// aggregates; no row is loaded).
   spentSince(ms: number): Promise<SpendTotals>;
   /// `subject`'s RelayerSpend rows from the last `ms` milliseconds (every
-  /// kind), for the shared per-minute rate limit.
+  /// kind), for the shared per-minute rate limit and the per-owner daily cap
+  /// (called with the last 24 hours).
   subjectSpends(subject: Address, ms: number): Promise<SpendLike[]>;
   /// Deploy charges (ChargeRequest.deploys) from the last `ms` milliseconds
   /// that were not released.
@@ -1029,20 +1031,18 @@ export async function pmGetPaymasterData(params: unknown, deps: AaDeps): Promise
     }
     const now = deps.now();
     const [recent, queued, totals, open] = await Promise.all([
-      deps.ledger.subjectSpends(owner, 60_000),
+      // The owner's last 24 hours: checkRate keeps only the last minute of it.
+      deps.ledger.subjectSpends(owner, DAY_MS),
       deps.ledger.queuedRelays(owner),
       deps.ledger.spentSince(DAY_MS),
       deps.ledger.outstanding(owner, PM_OUTSTANDING_WINDOW_MS),
     ]);
-    const rate = checkRate(
-      [...recent, ...Array.from({ length: queued }, () => ({ subject: owner, createdAt: now }))],
-      owner,
-      now,
-      limits.ratePerMin,
-    );
+    const counted = [...recent, ...Array.from({ length: queued }, () => ({ subject: owner, createdAt: now }))];
+    const rate = checkRate(counted, owner, now, limits.ratePerMin);
     if (!rate.ok) {
       throw new RelayError("rateLimited", `rate limit: ${rate.limit} sponsored actions per minute per owner — try again in ${rate.retryAfterSec}s`);
     }
+    assertSubjectDaily(counted, owner, now, limits.subjectDaily);
     // The whole budget, then 4337's own share of it (KIND_BUDGET_PCT): what
     // 4337 spends, completed ops included, never reaches 7702's or Safe's.
     assertBudget(totals, "4337", maxCostWei, limits.dailyGasWei);

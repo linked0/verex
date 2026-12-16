@@ -226,11 +226,34 @@ API_ENV_PAIRS=()
 if [ -n "$API_STRIPE_SECRETS" ] && [ -n "$DOMAIN" ]; then
   API_ENV_PAIRS+=("VEREX_WEB_URL=https://$DOMAIN")
 fi
+# --- Relayer (smart wallets: gasless 7702 setup, redeem, Safe transactions; spec §9) ---
+# Optional, like Stripe: on only when verex-relayer-key-<db> exists (runbook §11.5 creates it
+# straight into Secret Manager, never shown). Passed here because --set-env-vars/--set-secrets
+# replace the whole set, so values set by hand after a deploy would be wiped by the next one.
+API_RELAYER_SECRET=""
+RELAYER_SECRET="verex-relayer-key-${DB_NAME}"
+if [ -n "$VEREX_CHAIN_ID" ] && gcloud secrets describe "$RELAYER_SECRET" >/dev/null 2>&1; then
+  gcloud secrets add-iam-policy-binding "$RELAYER_SECRET" \
+    --member="serviceAccount:$RUN_SA" --role=roles/secretmanager.secretAccessor >/dev/null
+  API_RELAYER_SECRET=",VEREX_RELAYER_KEY=${RELAYER_SECRET}:latest"
+  # The relayer refuses any non-loopback node unless this is set, and only 313370 honours it.
+  [ "$VEREX_CHAIN_ID" = "313370" ] && API_ENV_PAIRS+=("VEREX_RELAYER_ON_DEVNET=1")
+  echo "▶ Relayer: enabled ($RELAYER_SECRET)"
+fi
+# VEREX_WEB_ORIGINS — the CORS allowlist on /relayer/* and /aa/* (spec §9 D4). Its default is
+# the local dev origins, which would refuse the deployed web. The custom DOMAIN, plus the web
+# service's run.app URL when it already exists (a first deploy backfills it below).
+WEB_ORIGINS=()
+[ -n "$DOMAIN" ] && WEB_ORIGINS+=("https://$DOMAIN")
+EXISTING_WEB_URL=$(gcloud run services describe "$SERVICE_WEB" --region "$REGION" --format='value(status.url)' 2>/dev/null || true)
+[ -n "$EXISTING_WEB_URL" ] && WEB_ORIGINS+=("$EXISTING_WEB_URL")
+[ ${#WEB_ORIGINS[@]} -gt 0 ] && API_ENV_PAIRS+=("VEREX_WEB_ORIGINS=$(IFS=,; echo "${WEB_ORIGINS[*]}")")
+# Joined with gcloud's custom delimiter (^|^), because VEREX_WEB_ORIGINS itself holds commas.
 API_ENV_ARGS=()
-[ ${#API_ENV_PAIRS[@]} -gt 0 ] && API_ENV_ARGS=(--set-env-vars "$(IFS=,; echo "${API_ENV_PAIRS[*]}")")
+[ ${#API_ENV_PAIRS[@]} -gt 0 ] && API_ENV_ARGS=(--set-env-vars "^|^$(IFS='|'; echo "${API_ENV_PAIRS[*]}")")
 gcloud run deploy "$SERVICE_API" --image "$API_IMAGE" --region "$REGION" \
   --add-cloudsql-instances "$CONN_NAME" \
-  --set-secrets "DATABASE_URL=${SECRET_NAME}:latest${API_CHAIN_SECRETS}${API_TELEGRAM_SECRET}${API_STRIPE_SECRETS}" \
+  --set-secrets "DATABASE_URL=${SECRET_NAME}:latest${API_CHAIN_SECRETS}${API_TELEGRAM_SECRET}${API_STRIPE_SECRETS}${API_RELAYER_SECRET}" \
   "${API_ENV_ARGS[@]+"${API_ENV_ARGS[@]}"}" \
   --max-instances 1 \
   --allow-unauthenticated
@@ -256,6 +279,13 @@ if [ -n "$API_STRIPE_SECRETS" ] && [ -z "$DOMAIN" ]; then
   echo "▶ Point Stripe's Checkout return at $WEB_URL"
   gcloud run services update "$SERVICE_API" --region "$REGION" \
     --update-env-vars "VEREX_WEB_URL=$WEB_URL" >/dev/null
+fi
+
+# First deploy with no DOMAIN: the web origin exists only now, so add it to the allowlist.
+if [ -z "$DOMAIN" ] && [ -z "$EXISTING_WEB_URL" ]; then
+  echo "▶ Allow $WEB_URL on the API's /relayer/* and /aa/* (CORS)"
+  gcloud run services update "$SERVICE_API" --region "$REGION" \
+    --update-env-vars "^|^VEREX_WEB_ORIGINS=$WEB_URL" >/dev/null
 fi
 
 echo

@@ -6,6 +6,9 @@
 //      packages/contracts/deployments.json (after an on-chain code preflight);
 //      local (the default) deploys fresh via forge, or reuses JUSD_ADDR/
 //      CTF_ADDR/EXCHANGE_ADDR from the shell env / packages/contracts/.env.
+//      A manifest entry may also carry the smart-wallet set (exchange1271,
+//      safeFactory, safeApprovals — the devnet's, from scripts/devnet-redeploy.sh);
+//      those go into ChainConfig too, and every market is registered on B as well.
 //   2. One-time exchange setup: operator allowlist + jUSD approvals.
 //   3. Per market: prepareCondition → registerToken → split operator
 //      inventory, then writes the Market/Outcome rows + synthetic price
@@ -366,6 +369,12 @@ interface Backbone {
   /// on staging/prod it is the real OptimisticOracleV2.
   umaOracle?: Address;
   umaMock?: boolean;
+  /// Smart wallets (dec-02 spec §9, P3): exchange B (VerexCTFExchange), the
+  /// VerexSafeFactory set on A and B, and SafeApprovals. Manifest only, written by
+  /// `save-deployment <target> --smart-wallets`; absent = no smart-wallet contracts.
+  exchange1271?: Address;
+  safeFactory?: Address;
+  safeApprovals?: Address;
 }
 
 const DEPLOYMENTS_PATH = pathResolve(CONTRACTS_DIR, "deployments.json");
@@ -401,6 +410,9 @@ function manifestBackbone(target: string): Backbone {
     umaAdapter: entry.umaAdapter,
     umaOracle: entry.umaOracle,
     umaMock: entry.umaMock ?? false,
+    exchange1271: entry.exchange1271,
+    safeFactory: entry.safeFactory,
+    safeApprovals: entry.safeApprovals,
   };
 }
 
@@ -596,7 +608,7 @@ async function main() {
     // a wrong-RPC or stale-manifest mixup fails here in seconds instead of
     // partway through ~32 real transactions.
     for (const [name, addr] of Object.entries(backbone)) {
-      if (!addr) continue; // umaAdapter is optional — absent is a valid state
+      if (!addr) continue; // umaAdapter and the smart-wallet set are optional — absent is a valid state
       const code = await pc.getCode({ address: addr as Address });
       if (!code || code === "0x") {
         throw new Error(
@@ -670,11 +682,22 @@ async function main() {
   if (backbone.umaAdapter) {
     console.log(`    UmaCtfAdapter ${backbone.umaAdapter} (oracle ${backbone.umaOracle}${backbone.umaMock ? ", MOCK jury" : ""})`);
   }
+  if (backbone.exchange1271) {
+    console.log(
+      `    Exchange B ${backbone.exchange1271} · SafeFactory ${backbone.safeFactory ?? "-"} · SafeApprovals ${backbone.safeApprovals ?? "-"}`,
+    );
+  }
 
   const operator = accountAddress(0);
   const operatorWallet = makeWalletClient(0);
   const ct = createCTClient({ address: backbone.ctf, publicClient: pc, walletClient: operatorWallet });
   const exchange = createExchangeClient({ address: backbone.exchange, publicClient: pc, walletClient: operatorWallet });
+  // Exchange B, when the manifest has one: every market is registered there too, as
+  // src/group-create.ts does at runtime, so turning B on later is a config flip
+  // (spec §9 D10). The operator is B's admin (DeploySmartWallets.s.sol adds it).
+  const exchangeB = backbone.exchange1271
+    ? createExchangeClient({ address: backbone.exchange1271, publicClient: pc, walletClient: operatorWallet })
+    : null;
   const jusd = createJusdClient({ address: backbone.jusd, publicClient: pc, walletClient: operatorWallet });
   // Null unless this environment has an adapter — every UMA branch below keys
   // off this rather than off the address, so "no adapter" degrades to a normal
@@ -825,6 +848,11 @@ async function main() {
       umaAdapterAddr: backbone.umaAdapter ?? null,
       umaOracleAddr: backbone.umaOracle ?? null,
       umaOracleMock: backbone.umaMock ?? false,
+      // Null unless the manifest carries the smart-wallet set. activeExchange
+      // keeps its default ("legacy" = A); paymasterAddr stays null (no 4337 here).
+      exchange1271Addr: backbone.exchange1271 ?? null,
+      safeFactoryAddr: backbone.safeFactory ?? null,
+      safeApprovalsAddr: backbone.safeApprovals ?? null,
     },
   });
 
@@ -852,6 +880,7 @@ async function main() {
     const onchain = await createBinaryMarketOnChain({
       ct,
       exchange,
+      alsoRegisterOn: exchangeB ? [exchangeB] : [],
       jusdAddr: backbone.jusd,
       operator,
       questionKey: `verex:${args.slug}:${seedRun}`,

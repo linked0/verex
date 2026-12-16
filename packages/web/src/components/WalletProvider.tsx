@@ -29,6 +29,7 @@ import { getAddress, isAddress, type Address } from "viem";
 import { getConfig, getWallet, type ApiConfig, type WalletSummary } from "@/lib/api";
 import { useLocale } from "@/components/LocaleProvider";
 import { createLocalWallet, forgetLocalKey, hasLocalKey, importLocalKey, localAddress } from "@/lib/local-wallet";
+import { tradingPause } from "@/lib/preflight";
 import {
   TRADE_FROM_STORAGE,
   chainReads,
@@ -84,6 +85,8 @@ const DISCOVERY_MS = 1_500;
 const WAIT_HINT_MS = 5_000;
 /// `refreshAccount()` resolves once the account is read again, or after this.
 const REFRESH_WAIT_MS = 15_000;
+/// How often /config is read again while the API says trading is paused.
+const PAUSED_RECHECK_MS = 15_000;
 
 const SELF_ONLY: TradeFromAvailability = { self: true, safe: false, "4337": false };
 
@@ -501,6 +504,15 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
     };
   }, [loadConfig]);
 
+  // While the API says trading is paused (lib/preflight.ts), ask again: a node
+  // that missed one check must not leave the banner up until a reload.
+  const tradingPaused = tradingPause(config) !== null;
+  React.useEffect(() => {
+    if (!tradingPaused) return;
+    const timer = setInterval(() => void loadConfig(), PAUSED_RECHECK_MS);
+    return () => clearInterval(timer);
+  }, [tradingPaused, loadConfig]);
+
   React.useEffect(() => {
     void refresh();
   }, [refresh]);
@@ -563,11 +575,11 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
     };
   }, [restoring, wallets, discoveryDone, fallBackToDemo, selectExternal]);
 
-  // The Verex wallet exists only while the API allows it (a local node). A
-  // saved one is confirmed once /config answers: still allowed, and the key
-  // still in this browser. If the API stops allowing it, step off it — but
-  // only on a live answer that says so, never on a failed fetch (which is
-  // never stored; checked again here so it can't creep back).
+  // The Verex wallet exists only while the API allows it (the local fork, and
+  // the devnet since P3). A saved one is confirmed once /config answers: still
+  // allowed, and the key still in this browser. If the API stops allowing it,
+  // step off it — but only on a live answer that says so, never on a failed
+  // fetch (which is never stored; checked again here so it can't creep back).
   React.useEffect(() => {
     if (wallet.kind !== "local" || !isLiveConfig(config)) return;
     if (!smartConfig.localWalletAllowed) {

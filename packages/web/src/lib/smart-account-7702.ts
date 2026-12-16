@@ -8,9 +8,10 @@
 //    wallet upgrades the account to MetaMask's EIP7702StatelessDeleGator in
 //    that same transaction and pays its gas.
 //  · P2, the Verex wallet (a browser key with 0 ETH): sign the 7702
-//    authorization (chainId 11155111, never 0; the user's own nonce; no
-//    `executor: 'self'`, because the relayer sends it) and the pinned
-//    delegations, and let the relayer send them (lib/api.ts relay7702*).
+//    authorization (for the fork's or the devnet's chain id, never 0; the
+//    user's own nonce; no `executor: 'self'`, because the relayer sends it)
+//    and the pinned delegations, and let the relayer send them (lib/api.ts
+//    relay7702*).
 //
 // The browser signs only Verex's three delegation templates (@verex/sdk
 // buildTemplate: root authority, salt 0, delegate = the relayer). Anything
@@ -53,9 +54,18 @@ import { smartWalletConfig } from "@/lib/trading-account";
 import type { ApprovalStep, AtomicStatus } from "@/lib/wallet-kinds/types";
 import { walletErrorCode, type Eip1193Provider } from "@/lib/wallets";
 
-/// The only chain the MetaMask v1.3.0 contracts Verex uses are deployed on
-/// (the Sepolia fork). Every authorization and delegation is signed for it.
+/// The Sepolia fork's chain id.
 export const SEPOLIA_FORK_CHAIN_ID = 11155111;
+
+/// The chains the MetaMask v1.3.0 contracts Verex uses are on: the Sepolia
+/// fork, and the Jayverse devnet (313370), itself a fork of Sepolia, so the
+/// same DeleGator and DelegationManager sit at the same addresses (spec
+/// dec-02 §9.0). The API serves `/config.smartAccount` on these chains only.
+/// Every authorization and delegation is signed for one of them, never for
+/// any other chain (and never 0).
+export const SMART_ACCOUNT_CHAIN_IDS: readonly number[] = [SEPOLIA_FORK_CHAIN_ID, 313370];
+
+const smartAccountChain = (chainId: number) => SMART_ACCOUNT_CHAIN_IDS.includes(chainId);
 
 const SIG65_RE = /^0x[0-9a-fA-F]{130}$/;
 
@@ -235,8 +245,8 @@ export async function setupViaSendCalls(args: {
 // ── P2: what the Verex wallet's key signs ───────────────────────────────────
 
 /// The 7702 authorization that upgrades the Verex wallet to Verex's DeleGator,
-/// for the relayer to carry. It is signed only for the Sepolia fork's chain
-/// id (never 0, which every chain would accept) and only for
+/// for the relayer to carry. It is signed only for a SMART_ACCOUNT_CHAIN_IDS
+/// chain (never 0, which every chain would accept) and only for
 /// EIP7702StatelessDeleGator, with the user's next nonce: the relayer sends
 /// the transaction, so the user's nonce is not bumped first (no
 /// `executor: 'self'`).
@@ -250,8 +260,10 @@ export async function signUpgradeAuthorization(args: {
   if (chainId === 0) {
     throw new DelegationRefusedError("a 7702 authorization for chainId 0 is valid on every chain — refusing to sign it");
   }
-  if (chainId !== SEPOLIA_FORK_CHAIN_ID) {
-    throw new DelegationRefusedError(`Verex signs 7702 authorizations only for chain ${SEPOLIA_FORK_CHAIN_ID}, not ${chainId}`);
+  if (!smartAccountChain(chainId)) {
+    throw new DelegationRefusedError(
+      `Verex signs 7702 authorizations only for chain ${SMART_ACCOUNT_CHAIN_IDS.join(" or ")}, not ${chainId}`,
+    );
   }
   const delegator = args.delegator ?? DELEGATOR_7702;
   if (!same(delegator, DELEGATOR_7702)) {
@@ -307,8 +319,8 @@ export async function signPinnedDelegation(args: {
   chainId: number;
 }): Promise<SignedDelegation> {
   const { account, kind, params, chainId } = args;
-  if (chainId !== SEPOLIA_FORK_CHAIN_ID) {
-    throw new DelegationRefusedError(`Verex signs delegations only for chain ${SEPOLIA_FORK_CHAIN_ID}, not ${chainId}`);
+  if (!smartAccountChain(chainId)) {
+    throw new DelegationRefusedError(`Verex signs delegations only for chain ${SMART_ACCOUNT_CHAIN_IDS.join(" or ")}, not ${chainId}`);
   }
   if (!same(params.delegator, account.address)) {
     throw new DelegationRefusedError(`the delegator ${params.delegator} is not this key's address ${account.address}`);

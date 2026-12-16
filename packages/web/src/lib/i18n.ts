@@ -548,7 +548,7 @@ const en = {
   "wallet.badgeSetup": "{badge} · not set up yet",
   "wallet.tradeFromBadge": "Trade from: {account}",
   "wallet.unknownDelegate": "This wallet is delegated to a contract Verex doesn't recognise ({delegate}). Verex refuses its buy orders, because the outcome tokens might never reach it.",
-  "wallet.localKeyWarning": "Test wallet only: its private key is stored unencrypted in this browser. Use it on the local fork, never with real funds, and export the key if you want to keep the wallet.",
+  "wallet.localKeyWarning": "Test wallet only: its private key is stored unencrypted in this browser. Use it on test networks (the local fork or the Jayverse devnet), never with real funds, and export the key if you want to keep the wallet.",
   "wallet.localMenu": "Verex wallet options",
   "wallet.export": "Show private key",
   "wallet.exportCopy": "Copy key",
@@ -564,7 +564,7 @@ const en = {
   "wallet.forgetConfirm": "Forget the Verex wallet {address}? Its key is deleted from this browser. Export it first, or anything the wallet holds is lost for good.",
   "wallet.owner": "Owner",
   "wallet.tradingAccount": "Trading account",
-  "wallet.localNotAllowed": "The Verex wallet is only available while Verex runs on a local node.",
+  "wallet.localNotAllowed": "The Verex wallet isn't offered on this network.",
   "wallet.localKeyMissing": "The Verex wallet's key is no longer in this browser. Pick the Verex wallet again, or import the key.",
   "wallet.noRpc": "this environment doesn't publish an RPC URL, so the Verex wallet can't reach the chain",
   "wallet.rpcWrongChain": "Verex's RPC is on chain {active}, but Verex runs on chain {expected}.",
@@ -590,6 +590,25 @@ const en = {
   "relay.timeout": "The relayer hasn't confirmed yet. It may still land, so check again in a moment.",
   "orders.parked": "Parked: signed for the other exchange. It returns to the book when that exchange is active again.",
   "withdraw.toOwner": "Withdraw {amount} jUSD to your wallet {owner}",
+
+  // P3, the devnet launch (spec dec-02 §9): the banner shown while /config.preflight says this network's contracts
+  // are missing.
+  "preflight.title": "Trading is paused.",
+  "preflight.body": "This network's Verex contracts are missing, so orders can't be placed until they are deployed again. Markets can still be browsed.",
+  "preflight.missing": "Missing: {list}",
+  // The API's node didn't answer, so the contracts couldn't be checked (they may be fine).
+  "preflight.unanswered": "This network isn't answering right now, so orders can't be placed. Verex keeps checking, and this message goes away once the network is back.",
+  "preflight.unchecked": "Couldn't check: {list}",
+  // P3: devnet ETH for an extension wallet (D12). {error} is the faucet's own (English) sentence.
+  "devnetEth.button": "Get devnet ETH",
+  "devnetEth.busy": "Sending ETH…",
+  "devnetEth.title": "Your wallet pays gas in devnet ETH. Get 10 ETH from the Jayverse devnet faucet (up to 10 ETH per address per day).",
+  "devnetEth.titleLow": "This wallet has {balance} ETH on the devnet, too little for gas. Get 10 ETH from the Jayverse devnet faucet (up to 10 ETH per address per day).",
+  "devnetEth.balance": "Balance: {balance} ETH.",
+  "devnetEth.sent": "+{amount} ETH → {address}",
+  "devnetEth.sentAny": "Devnet ETH sent → {address}",
+  "devnetEth.tx": "tx {hash}",
+  "devnetEth.failed": "The devnet faucet didn't send ETH: {error}",
 } as const;
 
 export type MessageKey = keyof typeof en;
@@ -1109,7 +1128,7 @@ const ko: Record<MessageKey, string> = {
   "wallet.badgeSetup": "{badge} · 아직 설정 전",
   "wallet.tradeFromBadge": "거래 계정: {account}",
   "wallet.unknownDelegate": "이 지갑은 Verex가 모르는 컨트랙트({delegate})에 위임돼 있습니다. 결과 토큰이 이 지갑에 들어오지 못할 수 있어 Verex가 매수 주문을 받지 않습니다.",
-  "wallet.localKeyWarning": "테스트 전용 지갑입니다. 개인 키가 암호화되지 않은 채 이 브라우저에 저장되므로 로컬 포크에서만 쓰고 실제 자금은 절대 넣지 마세요. 지갑을 계속 쓰려면 키를 내보내 두세요.",
+  "wallet.localKeyWarning": "테스트 전용 지갑입니다. 개인 키가 암호화되지 않은 채 이 브라우저에 저장되므로 로컬 포크나 Jayverse 데브넷 같은 테스트 네트워크에서만 쓰고 실제 자금은 절대 넣지 마세요. 지갑을 계속 쓰려면 키를 내보내 두세요.",
   "wallet.localMenu": "Verex 지갑 설정",
   "wallet.export": "개인 키 보기",
   "wallet.exportCopy": "키 복사",
@@ -1125,7 +1144,7 @@ const ko: Record<MessageKey, string> = {
   "wallet.forgetConfirm": "이 Verex 지갑({address})을 지울까요? 키가 이 브라우저에서 삭제됩니다. 먼저 내보내 두지 않으면 지갑에 남은 자산은 다시 찾을 수 없습니다.",
   "wallet.owner": "소유 지갑",
   "wallet.tradingAccount": "거래 계정",
-  "wallet.localNotAllowed": "Verex 지갑은 Verex가 로컬 노드에서 돌아갈 때만 쓸 수 있습니다.",
+  "wallet.localNotAllowed": "이 네트워크에서는 Verex 지갑을 쓸 수 없습니다.",
   "wallet.localKeyMissing": "이 브라우저에 Verex 지갑 키가 더 이상 없습니다. Verex 지갑을 다시 고르거나 키를 가져오세요.",
   "wallet.noRpc": "이 환경은 RPC 주소를 알려 주지 않아 Verex 지갑이 체인에 연결할 수 없습니다",
   "wallet.rpcWrongChain": "Verex RPC는 체인 {active}에 연결돼 있지만 Verex는 체인 {expected}에서 돌아갑니다.",
@@ -1151,6 +1170,21 @@ const ko: Record<MessageKey, string> = {
   "relay.timeout": "릴레이어가 아직 처리를 확인하지 못했습니다. 곧 반영될 수 있으니 잠시 뒤에 다시 확인하세요.",
   "orders.parked": "대기 중: 다른 거래소용으로 서명한 주문입니다. 그 거래소가 다시 켜지면 호가창에 돌아옵니다.",
   "withdraw.toOwner": "내 지갑({owner})으로 {amount} jUSD 출금",
+
+  "preflight.title": "거래가 일시 중지됐습니다.",
+  "preflight.body": "이 네트워크에 Verex 컨트랙트가 없어서 다시 배포될 때까지 주문할 수 없습니다. 마켓은 계속 둘러볼 수 있습니다.",
+  "preflight.missing": "없는 컨트랙트: {list}",
+  "preflight.unanswered": "지금 이 네트워크가 응답하지 않아 주문할 수 없습니다. Verex가 계속 확인하고 있으며, 네트워크가 돌아오면 이 안내는 저절로 사라집니다.",
+  "preflight.unchecked": "확인하지 못한 컨트랙트: {list}",
+  "devnetEth.button": "데브넷 ETH 받기",
+  "devnetEth.busy": "ETH 받는 중…",
+  "devnetEth.title": "이 지갑은 가스비를 데브넷 ETH로 냅니다. Jayverse 데브넷 Faucet에서 10 ETH를 받으세요(주소마다 하루 10 ETH까지).",
+  "devnetEth.titleLow": "이 지갑의 데브넷 잔액이 {balance} ETH라 가스비가 모자랍니다. Jayverse 데브넷 Faucet에서 10 ETH를 받으세요(주소마다 하루 10 ETH까지).",
+  "devnetEth.balance": "잔액: {balance} ETH.",
+  "devnetEth.sent": "+{amount} ETH → {address}",
+  "devnetEth.sentAny": "데브넷 ETH 받음 → {address}",
+  "devnetEth.tx": "트랜잭션 {hash}",
+  "devnetEth.failed": "데브넷 Faucet이 ETH를 보내지 않았습니다: {error}",
 };
 
 const MESSAGES: Record<Locale, Record<MessageKey, string>> = { en, ko };

@@ -4,6 +4,7 @@ import "./globals.css";
 import { SiteNav } from "@/components/SiteNav";
 import { LocaleProvider } from "@/components/LocaleProvider";
 import { ThemeProvider, THEME_INIT_SCRIPT } from "@/components/ThemeProvider";
+import { TradingPausedBanner } from "@/components/TradingPausedBanner";
 import { WalletProvider } from "@/components/WalletProvider";
 import { WelcomeOverlay } from "@/components/WelcomeOverlay";
 import { getLocale, getT } from "@/lib/i18n-server";
@@ -31,6 +32,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
               <Suspense>
                 <SiteNav />
               </Suspense>
+              <TradingPausedBanner />
               <WelcomeOverlay />
               {children}
               <footer className="container flex items-center justify-center border-t py-6 text-xs text-muted-foreground">

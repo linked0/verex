@@ -1,6 +1,6 @@
 # Verex smart wallets: implementation spec for all three designs on the local fork
 
-*Status (2026-12-02, KST): this is a spec only, and nothing is built yet. All verex work goes on `claude/verex-smart-wallets` at HEAD `96a1b0b`, which is the MetaMask phase-1 commit (PR #30). The next step is Wave 0 (WP0).*
+*Status (2026-12-14, KST): waves 0–4 are built and committed (`c49676e`, 2026-12-03). **P3, the devnet launch, is in progress: see §9**, on branch `claude/verex-p3-devnet`.*
 
 ***§8 overrides anything above it that it contradicts.** §8 holds the fixes from the completeness critic.*
 
@@ -1339,3 +1339,63 @@ These override §1–§7 wherever they disagree. The numbers are the critic's.
 7. **Manual checks only jay can do:** P1 one-click setup + order in MetaMask; the 4337 account from MetaMask or the Jayverse Wallet in an erc1271 window (Alto running); the rabbit agent console's positions panel; reload the Jayverse extension (dist rebuilt).
 8. **DB suite:** `VEREX_TEST_DATABASE_URL=<verex_cancel_race URL> pnpm --filter @verex/api exec tsx --test test/order-cancel.db.test.ts` (17 tests; the URL is only in packages/api/.env).
 9. **Commit together:** `packages/api/prisma/migrations/20261202120000_smart_wallets/` with `schema.prisma`; the migration is already applied to the live DB.
+
+---
+
+## 9. P3 — the devnet (313370) launch (2026-12-14)
+
+*jay, 2026-12-14: "you can start implement P3 after commit. I will let you know when we deploy it to production", then "For the items that I should decide, you can do as you think is proper." The waves above were committed on 2026-12-03 (verex `c49676e` on local main, rabbit `a7c7338` pushed, jayverse-wallet `99c16d9`); the 12-07 Coinbase Wallet and 12-10 off-hint work were committed on 2026-12-14 (`e51fe79`, `4cc5fc1`, `732e9b1`; wallet `bcca3db`). Branches are stacked: `claude/verex-metamask` (PR #30) → `claude/verex-smart-wallets` → `claude/verex-coinbase-wallet` → `claude/verex-p3-devnet`. None of the three new verex branches is pushed yet.*
+
+### 9.0 Why now: production is down
+
+Checked read-only on 2026-12-14 10:30 KST: `verex-api-prod` serves `chainId 313370, tradingEnabled true`, but its jUSD `0x55F1…27e6`, CTF `0x8676…1B40` and exchange `0xF9ab…91b5` have **no code** on the devnet (it was reset after the 2026-10-10 outage). The Jayverse jUSD `0x3090fb4f937b7e45a721fe030db37df2b6c619a6` and the canonical 7702 pieces (DeleGator `0x63c0…`, DelegationManager `0xdb9B…`, EntryPoint v0.7) do have code, because the devnet is a fork of Sepolia.
+
+### 9.1 Decisions (made by Claude on jay's delegation, 2026-12-14)
+
+| # | Decision | Why |
+|---|---|---|
+| D1 | No Alto key rotation; Alto never runs on devnet in P3. | The leaked values are fork-only keys holding fork ETH, and the root `.env` is jay's file. |
+| D2 | Devnet is deployed and run by the **prod operator** `0x6346…04b5` (its key is in Secret Manager). The staging operator `0xABDB…266d8B` must never sign on 313370; the redeploy script refuses it. The fork keeps its operator. | Deployer = exchange admin (the 2026-09-15 NotAdmin lesson). Changing the fork operator needs jay's `.env` and an API restart. |
+| D3 | Hide `e2e-sw-*` markets from `GET /markets` and `/categories`. | Test markets clutter browse; nothing else reads them. |
+| D4 | Before the relayer goes public: a CORS allowlist on `/relayer/*` and `/aa/*` (`VEREX_WEB_ORIGINS`), and a per-subject daily cap on sponsored actions. LimitedCalls on setup delegations, the Safe-route lock and the owner caches stay follow-ups. | The relayer spends real (devnet) gas for anyone who can reach it. |
+| D5 | `postLadders` stale MM orders: follow-up, not P3. | Pre-existing, unrelated to wallets. |
+| D6 | Rabbit's 7715 path should validate `context`/`delegationManager`: yes, as a rabbit follow-up. | Not on the devnet critical path. |
+| D10 | 4337 (design C) stays fork-only: no bundler or paymaster on devnet. Devnet gets plain wallets, 7702 and Safe. Exchange B is still deployed, so 4337 later is a config flip. | Matches §6 (no Alto/paymaster on devnet). |
+| D11 | The Verex wallet (browser key) is offered on the devnet too. | The devnet is disposable and faucet-funded; the gasless path is P3's "done when". |
+| D12 | MetaMask's ETH on devnet comes from the devnet's own faucet (`POST https://devnet.jaylabs.xyz/faucet {address}`, 10 ETH per address per day, CORS `*`), through a button in Verex. No new drip server. | It already exists, with budgets. |
+
+### 9.2 Work packages
+
+| WP | What | Status |
+|---|---|---|
+| P3-API | `SMART_ACCOUNT_CHAIN_ID` → both 11155111 and 313370; relayer allowed on devnet only with `VEREX_RELAYER_ON_DEVNET=1`; `localWalletAllowed` on devnet; a **preflight** that checks code at jUSD, CTF, the active exchange(s) and the 7702 pieces, and turns `tradingEnabled` off with `preflight: {ok, missing[]}` in `/config` when any is missing; CORS allowlist (D4); per-subject daily cap (D4); hide `e2e-sw-*` (D3). Unit tests for each. | done 2026-12-14 (`9a1f634`…`05ee3d7`, merged `2e3f36e`). New env: `VEREX_RELAYER_ON_DEVNET` (only `1` turns it on), `VEREX_WEB_ORIGINS` (default the local dev origins), `VEREX_RELAYER_SUBJECT_DAILY` (default 30). `/config` gains `preflight: {ok, missing[], error?} \| null`; `tradingEnabled = chainId !== 0 && preflight.ok`; POST /orders, /trade and /relayer/* answer 503 while it fails. Every smart-account address has code on devnet (checked read-only). API tests 289/290 (1 skipped: DB). |
+| P3-WEB | A "Get devnet ETH" button for a plain wallet on 313370 (D12); a banner when `/config.preflight.ok` is false; the Verex wallet offered when `/config.localWalletAllowed`. | done 2026-12-14 (`36a1e41`, `e98c7c8`, `6279d53`, merged `fbca42a`). Also fixed a browser-side pin: the Verex wallet refused to sign 7702 off 11155111. Web tests 125/125. |
+| P3-DEPLOY | `scripts/devnet-redeploy.sh`: DeployCTF on `COLLATERAL_ADDRESS=0x3090…19a6` → `save-deployment.ts` → DeploySmartWallets (B, SafeApprovals, F) → setSafeFactory on A → a code check of every address. `--rpc` and `--dry-run`; refuses the staging operator (D2). Runbook §11 "Devnet redeploy". | done 2026-12-14 (`b2470cd`, `9ec845a`, `f1c8547`, merged `42a6128`; `deploy.sh` now passes the relayer settings, `5e50c12`). DeploySmartWallets.s.sol has a devnet path (deployer = operator, sends the operator wiring itself); seed.ts writes exchange1271/safeFactory/safeApprovals and registers markets on B. |
+| P3-REHEARSE | Run P3-DEPLOY against a **local** anvil fork of the devnet on :8546 (no transaction reaches 313370), then the preflight check against it. | done 2026-12-14 on a private anvil fork of the devnet (:8546): 11 txs, 11.44M gas (≈0.011 ETH at 1 gwei), 24/24 on-chain checks, staging-operator guard 12/12. Nothing reached 313370. |
+| P3-LAUNCH | **Waits for jay.** Real redeploy on 313370, prod DB reseed (`DEPLOY_TARGET=devnet`), relayer key in Secret Manager + funded from the faucet, `VEREX_WEB_ORIGINS` and `VEREX_RELAYER_ON_DEVNET=1` on `verex-api-prod`, then `deploy.sh`. | blocked on jay |
+
+**Done when (P3-LAUNCH):** prod `/config` shows `preflight.ok: true` with contracts that have code, and a fresh Verex wallet with 0 ETH sets up, trades and redeems on devnet.
+
+### 9.3 State after the build (2026-12-14) and what is left
+
+All P3 code is on `claude/verex-p3-devnet` (worktree `~/work/verex-wt-p3`; merged tree: sdk/api/web `tsc` clean, API 289/290, web 125/125, redeploy self-test 12/12). Not pushed.
+
+**2026-12-16:** PR #32, retargeted at `main` and tested together with that day's fixes and the agent-key change to exchange B, which the 12-14 rehearsal predates. The redeploy, the recording, the seed and the gasless flow were all rehearsed on a private chain 313370 (log: [2026-12-16](../../history/2026-12-16.md)). Nothing is deployed.
+
+**P3-LAUNCH, in order, when jay says go:**
+1. Top up the prod operator from the devnet faucet: it holds 0.0688 ETH and the script's guard needs 0.2.
+2. `./scripts/devnet-redeploy.sh --rpc https://devnet.jaylabs.xyz/rpc --dry-run`, then without `--dry-run` (runbook §11.4), and commit `deployments.json`.
+3. Create the relayer key in Secret Manager and fund it from the faucet (§11.5).
+4. `./scripts/deploy-prod.sh` (a real seed: it wipes and recreates the prod markets on the new CTF), then §11.7.
+
+Before step 1, check that the devnet answers (`cast chain-id --rpc-url https://devnet.jaylabs.xyz/rpc`): on 2026-12-16 its node hung. Before step 4:
+- Pick new closing dates in `seed.ts`. 23 of its 31 markets are past theirs, so they come up closed and without a book.
+- The demo wallets need devnet ETH (0.01 each is enough). The seed stops at `[2b]` without it, after the operator's setup transactions.
+
+**Follow-ups (not blocking the launch):**
+- Web: the trade panels don't read `tradingEnabled` yet; the banner explains and the API refuses with 503.
+- Web: the header "Get devnet ETH" button is hidden at 640–767 px (the header row is already full there).
+- D4 leftovers: LimitedCalls on the 7702 setup delegations, the Safe-route rate lock, the unbounded owner caches.
+- D5 `postLadders` stale MM orders; D6 rabbit's 7715 `context`/`delegationManager` check.
+- A devnet reset wipes Verex again: its backbone is not in the jayverse-devnet seed. Until it is, re-run §11 after a reset (the preflight now makes the outage visible).
+- 4337 on devnet needs a bundler and paymaster there (D10).

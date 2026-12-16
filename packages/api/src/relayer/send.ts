@@ -4,17 +4,17 @@
 //   1. resumes, when this RELAY job already broadcast a tx (job.result.txHash):
 //      it waits on that receipt instead of sending again (§8 item 5);
 //   2. simulates the call (estimateGas) — a revert is a refusal, never a send;
-//   3. checks the per-subject rate limit, the rolling 24-hour budget and the
-//      kind's share of it (policy.KIND_BUDGET_PCT), charging the upper bound
-//      (gas limit × max fee), stored in RelayerSpend;
+//   3. checks the per-subject rate limit and daily cap, the rolling 24-hour
+//      budget and the kind's share of it (policy.KIND_BUDGET_PCT), charging the
+//      upper bound (gas limit × max fee), stored in RelayerSpend;
 //   4. sends from the relayer key;
 //   5. writes {txHash} to job.result and a RelayerSpend row (SENT) in one DB
 //      transaction straight after broadcast;
 //   6. waits for the receipt and marks the row MINED with the real cost;
 //   7. returns {txHash, status, gasUsed}.
 //
-// The routes' side: relayPrecheck (relayer on, rate, budget, the kind's share,
-// the onboarding cap) before a job is queued, so a refusal is a synchronous
+// The routes' side: relayPrecheck (relayer on, rate, daily cap, budget, the
+// kind's share, the onboarding cap) before a job is queued, so a refusal is a synchronous
 // 429/503 instead of a FAILED job, and enqueueRelay to queue it. One RELAY job
 // sends at most one transaction.
 //
@@ -49,6 +49,7 @@ import {
   RELAY_KINDS,
   RelayError,
   assertBudget,
+  assertSubjectDaily,
   checkRate,
   kindBudgetCap,
   leftOf,
@@ -191,8 +192,8 @@ export interface RelaySendDeps {
 }
 
 export interface RelayerSummary {
-  /// Null while the relayer is off (no key, not a loopback node, or the key is
-  /// the operator's).
+  /// Null while the relayer is off (no key, neither a loopback node nor the
+  /// devnet with VEREX_RELAYER_ON_DEVNET=1, or the key is the operator's).
   address: Address | null;
   /// Configured, and budget left.
   enabled: boolean;
@@ -200,6 +201,8 @@ export interface RelayerSummary {
   reason: string | null;
   localNode: boolean;
   ratePerMin: number;
+  /// Sponsored actions per owner per rolling 24 hours (VEREX_RELAYER_SUBJECT_DAILY).
+  subjectDaily: number;
   dailyBudgetWei: bigint;
   dailyBudgetLeftWei: bigint;
   spent24hWei: bigint;
@@ -225,6 +228,7 @@ export async function relayerSummary(db: SpendDb = prisma): Promise<RelayerSumma
     reason: reason ?? (address && left === 0n ? "the relayer's 24-hour gas budget is used up" : null),
     localNode: IS_LOCAL_NODE,
     ratePerMin: limits.ratePerMin,
+    subjectDaily: limits.subjectDaily,
     dailyBudgetWei: limits.dailyGasWei,
     dailyBudgetLeftWei: left,
     spent24hWei: totals.total,
@@ -250,10 +254,11 @@ export interface PrecheckDeps {
 }
 
 /// Throw the RelayError a route should answer with, before queueing a job for
-/// `subject`: 503 relayer off, 429 rate limit, 503 budget or the kind's share
-/// used up, 429 onboarding cap. Queued RELAY jobs for the subject that haven't
-/// broadcast yet count against the rate as if sent now, so a burst cannot
-/// queue past the limit. enqueueRelay checks the onboarding cap again, atomically.
+/// `subject`: 503 relayer off, 429 rate limit or daily cap, 503 budget or the
+/// kind's share used up, 429 onboarding cap. Queued RELAY jobs for the subject
+/// that haven't broadcast yet count against the rate and the daily cap as if
+/// sent now, so a burst cannot queue past either. enqueueRelay checks the
+/// onboarding cap again, atomically.
 export async function relayPrecheck(subject: string, opts: PrecheckOptions, deps: PrecheckDeps = {}): Promise<void> {
   const reason = (deps.disabledReason ?? relayerDisabledReason)();
   if (reason) throw new RelayError("disabled", reason);
@@ -262,7 +267,8 @@ export async function relayPrecheck(subject: string, opts: PrecheckOptions, deps
   const limits = (deps.limits ?? relayerLimits)();
   const now = (deps.now ?? Date.now)();
   const [recent, queued, totals] = await Promise.all([
-    subjectSpendsSince(db, who, new Date(now - MINUTE_MS)),
+    // The subject's last 24 hours: checkRate keeps only the last minute of it.
+    subjectSpendsSince(db, who, new Date(now - DAY_MS)),
     db.chainJob.findMany({
       where: { type: "RELAY", status: { in: ["PENDING", "RUNNING"] }, payload: { path: ["subject"], equals: who } },
       select: { result: true },
@@ -270,18 +276,15 @@ export async function relayPrecheck(subject: string, opts: PrecheckOptions, deps
     spendTotalsSince(db, new Date(now - DAY_MS)),
   ]);
   const unsent = queued.filter((j) => typeof (j.result as { txHash?: unknown } | null)?.txHash !== "string");
-  const rate = checkRate(
-    [...recent, ...unsent.map(() => ({ subject: who, createdAt: now }))],
-    who,
-    now,
-    limits.ratePerMin,
-  );
+  const counted = [...recent, ...unsent.map(() => ({ subject: who, createdAt: now }))];
+  const rate = checkRate(counted, who, now, limits.ratePerMin);
   if (!rate.ok) {
     throw new RelayError(
       "rateLimited",
       `rate limit: ${rate.limit} relayed actions per minute per owner — try again in ${rate.retryAfterSec}s`,
     );
   }
+  assertSubjectDaily(counted, who, now, limits.subjectDaily);
   assertBudget(totals, opts.kind, 0n, limits.dailyGasWei);
   if (opts.onboard && (await onboardsSince(db, now)) >= limits.onboardPerHour) {
     throw onboardRefusal(limits.onboardPerHour);
@@ -439,12 +442,12 @@ export async function relaySend(args: RelaySendArgs, deps: RelaySendDeps = {}): 
     throw new RelayError("rejected", `max cost ${maxCostWei} wei is beyond what the relayer records`);
   }
 
-  // 3. Rate limit, budget and the kind's share, from RelayerSpend: the
-  // subject's last minute and two aggregates (spend-store.ts).
+  // 3. Rate limit, daily cap, budget and the kind's share, from RelayerSpend:
+  // the subject's last 24 hours and two aggregates (spend-store.ts).
   const limits = relayerLimits();
   const now = Date.now();
   const [recent, totals] = await Promise.all([
-    subjectSpendsSince(db, subject, new Date(now - MINUTE_MS)),
+    subjectSpendsSince(db, subject, new Date(now - DAY_MS)),
     spendTotalsSince(db, new Date(now - DAY_MS)),
   ]);
   const rate = checkRate(recent, subject, now, limits.ratePerMin);
@@ -454,6 +457,7 @@ export async function relaySend(args: RelaySendArgs, deps: RelaySendDeps = {}): 
       `rate limit: ${rate.limit} relayed actions per minute per owner — try again in ${rate.retryAfterSec}s`,
     );
   }
+  assertSubjectDaily(recent, subject, now, limits.subjectDaily);
   assertBudget(totals, args.kind, maxCostWei, limits.dailyGasWei);
 
   // 4. Send.
