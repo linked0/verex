@@ -15,7 +15,11 @@ export type MissingContract = { name: string; address: string };
 /// Why trading is paused, or null when `/config` doesn't say it is: only an
 /// explicit `preflight.ok === false` counts. `missing` keeps the entries that
 /// have a name, in the API's order; it may be empty when the API named none.
-export function tradingPause(config: ApiConfig | null | undefined): { missing: MissingContract[] } | null {
+/// `unanswered`: the API's node didn't answer (`preflight.error`), so nobody
+/// knows that the contracts are gone and the banner mustn't say they are.
+export function tradingPause(
+  config: ApiConfig | null | undefined,
+): { missing: MissingContract[]; unanswered: boolean } | null {
   const preflight = (config as { preflight?: unknown } | null | undefined)?.preflight;
   if (!preflight || typeof preflight !== "object" || (preflight as { ok?: unknown }).ok !== false) return null;
   const raw = (preflight as { missing?: unknown }).missing;
@@ -26,5 +30,6 @@ export function tradingPause(config: ApiConfig | null | undefined): { missing: M
     if (typeof name !== "string" || !name.trim()) continue;
     missing.push({ name: name.trim(), address: typeof address === "string" ? address.trim() : "" });
   }
-  return { missing };
+  const error = (preflight as { error?: unknown }).error;
+  return { missing, unanswered: typeof error === "string" && error.trim() !== "" };
 }

@@ -50,13 +50,14 @@ test("ok false: the missing contracts, in the API's order", () => {
       { name: "CTF", address: CTF },
       { name: "exchange", address: EXCHANGE },
     ],
+    unanswered: false,
   });
 });
 
 test("ok false with nothing named still pauses, with an empty list", () => {
-  assert.deepEqual(tradingPause(withPreflight({ ok: false, missing: [] })), { missing: [] });
-  assert.deepEqual(tradingPause(withPreflight({ ok: false })), { missing: [] });
-  assert.deepEqual(tradingPause(withPreflight({ ok: false, missing: "jUSD" })), { missing: [] });
+  assert.deepEqual(tradingPause(withPreflight({ ok: false, missing: [] })), { missing: [], unanswered: false });
+  assert.deepEqual(tradingPause(withPreflight({ ok: false })), { missing: [], unanswered: false });
+  assert.deepEqual(tradingPause(withPreflight({ ok: false, missing: "jUSD" })), { missing: [], unanswered: false });
 });
 
 test("malformed entries are dropped; a missing address is kept as empty", () => {
@@ -71,7 +72,18 @@ test("malformed entries are dropped; a missing address is kept as empty", () => 
       { name: "jUSD", address: JUSD },
       { name: "DeleGator", address: "" },
     ],
+    unanswered: false,
   });
+});
+
+test("a node that didn't answer is not 'the contracts are missing'", () => {
+  const missing = [{ name: "ctf", address: CTF }];
+  const error = "the node did not answer eth_getCode for ctf";
+  assert.deepEqual(tradingPause(withPreflight({ ok: false, missing, error })), { missing, unanswered: true });
+  // Anything but a sentence is no such claim.
+  for (const odd of ["", "  ", null, undefined, 1, {}]) {
+    assert.equal(tradingPause(withPreflight({ ok: false, missing, error: odd }))?.unanswered, false, JSON.stringify(odd));
+  }
 });
 
 test("only a real false counts: a truthy-looking or odd preflight is no verdict", () => {

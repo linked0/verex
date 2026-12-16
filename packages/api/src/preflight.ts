@@ -7,7 +7,10 @@
 //   - preflightTargets(chain): what is checked — jUSD, the CTF, the legacy
 //     exchange, exchange B and the Safe factory when set, and the 7702
 //     DeleGator and DelegationManager where smart accounts are offered;
-//   - checkCode(targets, readCode): one eth_getCode per target, in parallel;
+//   - checkCode(targets, readCode): one eth_getCode per target, in parallel,
+//     each given up on after PREFLIGHT_READ_TIMEOUT_MS: GET /config waits for
+//     this, and viem alone would keep a node that accepts the connection but
+//     never answers waiting for 41 s (4 tries of 10 s; measured 2026-12-16);
 //   - makePreflight(): the same, cached (60 s; 5 s after a failed read), so
 //     GET /config doesn't cost an RPC round per request, and concurrent
 //     callers share one round. A new ChainConfig (a redeploy) is a new key, so
@@ -74,13 +77,27 @@ function isEmptyCode(code: unknown): boolean {
   return code === undefined || code === null || code === "" || code === "0x";
 }
 
-/// Read every target's code in parallel. Never throws: a read that fails
-/// puts its target in `missing` and sets `error`.
-export async function checkCode(targets: readonly PreflightTarget[], readCode: CodeReader): Promise<PreflightResult> {
+/// `p`, or a rejection once `ms` have passed.
+function within<T>(p: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout>;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`no answer in ${ms} ms`)), ms);
+  });
+  return Promise.race([p, deadline]).finally(() => clearTimeout(timer));
+}
+
+/// Read every target's code in parallel. Never throws, and never takes longer
+/// than `timeoutMs`: a read that fails or doesn't answer in time puts its
+/// target in `missing` and sets `error`.
+export async function checkCode(
+  targets: readonly PreflightTarget[],
+  readCode: CodeReader,
+  timeoutMs: number = PREFLIGHT_READ_TIMEOUT_MS,
+): Promise<PreflightResult> {
   const reads = await Promise.all(
     targets.map(async (target) => {
       try {
-        return { target, failed: false, empty: isEmptyCode(await readCode(target.address)) };
+        return { target, failed: false, empty: isEmptyCode(await within(readCode(target.address), timeoutMs)) };
       } catch {
         return { target, failed: true, empty: true };
       }
@@ -101,11 +118,14 @@ export interface PreflightOptions {
   /// How long an answer with a failed read is reused (default 5 s), so a node
   /// blip doesn't pause trading for a whole minute.
   errorTtlMs?: number;
+  /// How long one round may wait for the node (default 5 s).
+  readTimeoutMs?: number;
   now?: () => number;
 }
 
 export const PREFLIGHT_TTL_MS = 60_000;
 export const PREFLIGHT_ERROR_TTL_MS = 5_000;
+export const PREFLIGHT_READ_TIMEOUT_MS = 5_000;
 
 /// A cached preflight: the answer for the same chain and targets is reused
 /// for `ttlMs`, and callers that arrive while a check is running wait for that
@@ -120,7 +140,7 @@ export function makePreflight(opts: PreflightOptions = {}) {
     const key = JSON.stringify([chain.chainId, targets]);
     if (entry && entry.key === key && now() < entry.expires) return entry.pending;
     // Shared while in flight; its lifetime starts once it has answered.
-    const mine = { key, expires: Number.POSITIVE_INFINITY, pending: checkCode(targets, readCode) };
+    const mine = { key, expires: Number.POSITIVE_INFINITY, pending: checkCode(targets, readCode, opts.readTimeoutMs) };
     entry = mine;
     const result = await mine.pending;
     if (entry === mine) mine.expires = now() + (result.error ? errorTtl : ttl);

@@ -596,6 +596,9 @@ const en = {
   "preflight.title": "Trading is paused.",
   "preflight.body": "This network's Verex contracts are missing, so orders can't be placed until they are deployed again. Markets can still be browsed.",
   "preflight.missing": "Missing: {list}",
+  // The API's node didn't answer, so the contracts couldn't be checked (they may be fine).
+  "preflight.unanswered": "This network isn't answering right now, so orders can't be placed. Verex keeps checking, and this message goes away once the network is back.",
+  "preflight.unchecked": "Couldn't check: {list}",
   // P3: devnet ETH for an extension wallet (D12). {error} is the faucet's own (English) sentence.
   "devnetEth.button": "Get devnet ETH",
   "devnetEth.busy": "Sending ETH…",
@@ -1171,6 +1174,8 @@ const ko: Record<MessageKey, string> = {
   "preflight.title": "거래가 일시 중지됐습니다.",
   "preflight.body": "이 네트워크에 Verex 컨트랙트가 없어서 다시 배포될 때까지 주문할 수 없습니다. 마켓은 계속 둘러볼 수 있습니다.",
   "preflight.missing": "없는 컨트랙트: {list}",
+  "preflight.unanswered": "지금 이 네트워크가 응답하지 않아 주문할 수 없습니다. Verex가 계속 확인하고 있으며, 네트워크가 돌아오면 이 안내는 저절로 사라집니다.",
+  "preflight.unchecked": "확인하지 못한 컨트랙트: {list}",
   "devnetEth.button": "데브넷 ETH 받기",
   "devnetEth.busy": "ETH 받는 중…",
   "devnetEth.title": "이 지갑은 가스비를 데브넷 ETH로 냅니다. Jayverse 데브넷 Faucet에서 10 ETH를 받으세요(주소마다 하루 10 ETH까지).",

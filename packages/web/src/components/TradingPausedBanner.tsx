@@ -5,8 +5,12 @@
 // network's contracts (a devnet reset wipes them; spec §9.0). The details
 // line names what is missing, so the cause is on screen rather than in a log.
 //
+// When the API's node just didn't answer, it says that instead: the contracts
+// may well be there.
+//
 // Reads the config WalletProvider already holds: only a live answer is ever
-// stored there, so a failed /config fetch never raises the banner.
+// stored there, so a failed /config fetch never raises the banner, and it is
+// read again while trading is paused, so the banner goes away by itself.
 
 import { TriangleAlert } from "lucide-react";
 import { useLocale } from "@/components/LocaleProvider";
@@ -29,11 +33,11 @@ export function TradingPausedBanner() {
         <TriangleAlert className="mt-0.5 h-4 w-4 shrink-0" />
         <div className="min-w-0">
           <p>
-            <span className="font-semibold">{t("preflight.title")}</span> {t("preflight.body")}
+            <span className="font-semibold">{t("preflight.title")}</span> {t(pause.unanswered ? "preflight.unanswered" : "preflight.body")}
           </p>
           {pause.missing.length > 0 && (
             <p className="mt-0.5 break-words text-xs opacity-90" title={named(true)}>
-              {t("preflight.missing", { list: named(false) })}
+              {t(pause.unanswered ? "preflight.unchecked" : "preflight.missing", { list: named(false) })}
             </p>
           )}
         </div>

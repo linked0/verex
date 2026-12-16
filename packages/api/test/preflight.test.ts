@@ -13,6 +13,7 @@ import { DELEGATION_MANAGER, DELEGATOR_7702 } from "@verex/sdk";
 import type { ChainCtx } from "../src/chain";
 import {
   PREFLIGHT_ERROR_TTL_MS,
+  PREFLIGHT_READ_TIMEOUT_MS,
   PREFLIGHT_TTL_MS,
   checkCode,
   makePreflight,
@@ -106,6 +107,22 @@ test("checkCode: a read the node doesn't answer is missing with an error that na
   assert.equal(r.error, "the node did not answer eth_getCode for ctf");
   assert.equal(JSON.stringify(r).includes("SECRET_API_KEY"), false);
   assert.equal(JSON.stringify(r).includes("rpc.example"), false);
+});
+
+test("checkCode: a node that never answers is given up on after the time limit, not waited for", async () => {
+  // Accepts the read and hangs: before the limit, GET /config hung with it (41 s through viem).
+  const hangs: CodeReader = (address) => (address === CTF ? new Promise<never>(() => {}) : Promise.resolve("0x60"));
+  const started = Date.now();
+  const r = await checkCode(preflightTargets(FORK), hangs, 30);
+  assert.ok(Date.now() - started < 1_000);
+  assert.deepEqual(r, {
+    ok: false,
+    missing: [{ name: "ctf", address: CTF }],
+    error: "the node did not answer eth_getCode for ctf",
+  });
+  // The cached preflight passes its limit on, and /config's default is a few seconds.
+  assert.equal((await makePreflight({ readTimeoutMs: 30 })(FORK, hangs)).ok, false);
+  assert.equal(PREFLIGHT_READ_TIMEOUT_MS, 5_000);
 });
 
 // ── The cache ───────────────────────────────────────────────────────────────

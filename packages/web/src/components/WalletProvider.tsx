@@ -29,6 +29,7 @@ import { getAddress, isAddress, type Address } from "viem";
 import { getConfig, getWallet, type ApiConfig, type WalletSummary } from "@/lib/api";
 import { useLocale } from "@/components/LocaleProvider";
 import { createLocalWallet, forgetLocalKey, hasLocalKey, importLocalKey, localAddress } from "@/lib/local-wallet";
+import { tradingPause } from "@/lib/preflight";
 import {
   TRADE_FROM_STORAGE,
   chainReads,
@@ -84,6 +85,8 @@ const DISCOVERY_MS = 1_500;
 const WAIT_HINT_MS = 5_000;
 /// `refreshAccount()` resolves once the account is read again, or after this.
 const REFRESH_WAIT_MS = 15_000;
+/// How often /config is read again while the API says trading is paused.
+const PAUSED_RECHECK_MS = 15_000;
 
 const SELF_ONLY: TradeFromAvailability = { self: true, safe: false, "4337": false };
 
@@ -500,6 +503,15 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
       retry.timer = null;
     };
   }, [loadConfig]);
+
+  // While the API says trading is paused (lib/preflight.ts), ask again: a node
+  // that missed one check must not leave the banner up until a reload.
+  const tradingPaused = tradingPause(config) !== null;
+  React.useEffect(() => {
+    if (!tradingPaused) return;
+    const timer = setInterval(() => void loadConfig(), PAUSED_RECHECK_MS);
+    return () => clearInterval(timer);
+  }, [tradingPaused, loadConfig]);
 
   React.useEffect(() => {
     void refresh();
