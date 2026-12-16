@@ -37,10 +37,12 @@ export interface WalletSummary {
     /// Net jUSD spent on this outcome (Σ BUY − Σ SELL) — cost basis for P&L.
     costBasis: number;
     /// value − costBasis. For resolved markets value uses the payout price
-    /// (1 or 0), so this is the final profit/loss before redemption.
+    /// (1, 0, or 0.5 when nobody won), so this is the final profit/loss
+    /// before redemption.
     pnl: number;
     marketStatus: string;
-    /// RESOLVED markets only: did this outcome win? (null while OPEN)
+    /// RESOLVED markets only: did this outcome win? Null while OPEN, and when
+    /// nobody won (UMA "Unresolvable": both sides pay 50¢).
     won: boolean | null;
   }[];
 }
@@ -127,7 +129,7 @@ export async function walletSummaryByAddress(
       costBasis,
       pnl: Number((value - costBasis).toFixed(2)),
       marketStatus: m.status,
-      won: m.status === "RESOLVED" ? m.resolvedOutcomeId === o.id : null,
+      won: m.status === "RESOLVED" && m.resolvedOutcomeId ? m.resolvedOutcomeId === o.id : null,
     });
   }
   return {

@@ -1,12 +1,13 @@
-// splitSides (src/redeem-burns.ts): which side of an "Unresolvable" market a
-// redeem burned, from the receipt's logs. Logs are encoded here in the shape
+// src/redeem-burns.ts. redemptionOf: what each side of a resolved market pays.
+// splitSides: which side of an "Unresolvable" market a redeem burned, from the
+// receipt's logs. Logs are encoded here in the shape
 // the conditional-tokens contract emits them. No database, no chain.
 // Run: `pnpm --filter @verex/api test`.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { encodeAbiParameters, encodeEventTopics, parseAbi, zeroAddress, type Address, type Log } from "viem";
 
-import { splitSides } from "../src/redeem-burns";
+import { redemptionOf, splitSides } from "../src/redeem-burns";
 
 const CTF: Address = "0x5CDb61BbEB1251637811776Dc336df5ae6893cE6";
 const OTHER_TOKEN: Address = "0xADdFC5A8e081398bC233f26A6616fa98B21F3F38";
@@ -37,6 +38,16 @@ function burn(id: bigint, value: bigint, o: { at?: number; from?: Address; to?: 
 }
 const split = (logs: Log[], payout: bigint) =>
   splitSides({ logs, ctf: CTF, holder: HOLDER, redemptionLogIndex: REDEMPTION, payout, outcomes: OUTCOMES });
+
+test("a winner pays $1 a token and a loser nothing", () => {
+  assert.deepEqual(redemptionOf("yes", "yes", usd(10)), { price: 1, paid: usd(10) });
+  assert.deepEqual(redemptionOf("yes", "no", usd(10)), { price: 0, paid: 0n });
+});
+
+test("no winner: each side pays 50¢ a token, rounded down", () => {
+  assert.deepEqual(redemptionOf(null, "yes", usd(10)), { price: 0.5, paid: usd(5) });
+  assert.deepEqual(redemptionOf(null, "no", 3n), { price: 0.5, paid: 1n });
+});
 
 test("only No held: the redeem is a No redeem, not a Yes one", () => {
   // The review's example: 10 No, paid 5.

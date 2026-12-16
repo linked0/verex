@@ -100,6 +100,8 @@ const en = {
 
   "market.allMarkets": "All markets",
   "market.resolvedLabel": "RESOLVED —",
+  // UMA "Unresolvable": nobody won, both sides pay 50¢.
+  "market.split": "50/50",
   "market.volume": "Vol",
   "market.closes": "Closes {date}",
   "market.yesChance": "Yes chance",
@@ -157,6 +159,7 @@ const en = {
   "market.resolvedTitle": "Market resolved",
   "market.finalOutcome": "Final outcome:",
   "market.redeemPre": "Winning tokens pay $1 each — redeem them from your ",
+  "market.redeemPreSplit": "Nobody won, so every token pays $0.50 — redeem them from your ",
   "market.portfolio": "Portfolio",
   "market.redeemPost": ".",
   "market.resolveViaGroup": "Resolve via the group",
@@ -662,6 +665,7 @@ const ko: Record<MessageKey, string> = {
 
   "market.allMarkets": "전체 마켓",
   "market.resolvedLabel": "결과 확정 —",
+  "market.split": "50/50",
   "market.volume": "거래량",
   "market.closes": "마감 {date}",
   "market.yesChance": "Yes 확률",
@@ -719,6 +723,7 @@ const ko: Record<MessageKey, string> = {
   "market.resolvedTitle": "결과 확정 완료",
   "market.finalOutcome": "최종 결과:",
   "market.redeemPre": "당첨 토큰은 1개당 $1로 지급됩니다 — ",
+  "market.redeemPreSplit": "승자 없이 끝나서 모든 토큰이 1개당 $0.50씩 지급됩니다 — ",
   "market.portfolio": "포트폴리오",
   "market.redeemPost": "에서 상환하세요.",
   "market.resolveViaGroup": "그룹에서 결과 확정",

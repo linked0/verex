@@ -11,12 +11,27 @@
 // `PayoutRedemption`. A merge burns with `TransferBatch`, so one in the same
 // transaction (a smart account's batch) is not counted.
 //
+// `redemptionOf` is the other direction, for a demo wallet: the API sends that
+// redeem itself, so it knows the holdings and works out what each side pays.
+//
 // Pure: no database and no chain, so the tests need neither.
 import { getAddress, parseAbi, parseEventLogs, zeroAddress, type Address, type Log } from "viem";
 
 const transferSingleAbi = parseAbi([
   "event TransferSingle(address indexed operator, address indexed from, address indexed to, uint256 id, uint256 value)",
 ]);
+
+/// What `tokens` (6 decimals) of one outcome pay when a resolved market is
+/// redeemed: $1 each for the winner, 0 for the loser. With no winner (UMA
+/// "Unresolvable") each side pays 50¢, rounded down as the CTF does.
+export function redemptionOf(
+  resolvedOutcomeId: string | null,
+  outcomeId: string,
+  tokens: bigint,
+): { price: number; paid: bigint } {
+  if (!resolvedOutcomeId) return { price: 0.5, paid: tokens / 2n };
+  return resolvedOutcomeId === outcomeId ? { price: 1, paid: tokens } : { price: 0, paid: 0n };
+}
 
 export interface SplitSide {
   outcomeId: string;

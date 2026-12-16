@@ -37,6 +37,9 @@ export default async function MarketPage({ params }: { params: { slug: string } 
   const yes = market.outcomes.find((o) => o.label === "Yes");
   const no = market.outcomes.find((o) => o.label === "No");
 
+  // Once resolved, none means an UMA "Unresolvable" market: both sides pay 50¢.
+  const winner = market.outcomes.find((o) => Number(o.price) === 1);
+
   return (
     <main className="container space-y-6 py-6">
       <Link
@@ -54,9 +57,8 @@ export default async function MarketPage({ params }: { params: { slug: string } 
             <div className="mb-2 flex items-center gap-2">
               <Badge>{categoryLabel(market.category, t)}</Badge>
               {market.status === "RESOLVED" && (
-                <Badge variant="outline" className="border-yes text-yes">
-                  {t("market.resolvedLabel")}{" "}
-                  {market.outcomes.find((o) => Number(o.price) === 1)?.label?.toUpperCase() ?? "?"}
+                <Badge variant="outline" className={winner ? "border-yes text-yes" : undefined}>
+                  {t("market.resolvedLabel")} {winner?.label.toUpperCase() ?? t("market.split")}
                 </Badge>
               )}
               <span className="text-xs text-muted-foreground">
