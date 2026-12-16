@@ -2,7 +2,7 @@ import type { PublicClient, WalletClient } from "viem";
 import * as ct from "./ct";
 import * as exchange from "./exchange";
 import * as jusd from "./jusd";
-import type { Address, Hex, Order } from "./types";
+import type { Address, AgentLimit, Hex, Order } from "./types";
 
 /// Thin client that pre-binds a PublicClient (+ optional WalletClient) and a
 /// `ConditionalTokens` address. Forwards to the flat helpers in `./ct` and
@@ -96,6 +96,8 @@ export interface ExchangeClient {
   /// The Safe factory, or the zero address when Safe trading is off.
   getSafeFactory: () => Promise<Address>;
   isValidNonce: (account: Address, nonce: bigint) => Promise<boolean>;
+  /// What `maker` still allows `agent`; rejects where agent orders don't exist.
+  agentLimits: (maker: Address, agent: Address) => Promise<AgentLimit>;
 }
 
 export function createExchangeClient(args: {
@@ -139,6 +141,7 @@ export function createExchangeClient(args: {
     getSafeAddress: (owner) => exchange.getSafeAddress(publicClient, address, owner),
     getSafeFactory: () => exchange.getSafeFactory(publicClient, address),
     isValidNonce: (account, nonce) => exchange.isValidNonce(publicClient, address, account, nonce),
+    agentLimits: (maker, agent) => exchange.agentLimits(publicClient, address, maker, agent),
   };
 }
 

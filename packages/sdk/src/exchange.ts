@@ -1,7 +1,7 @@
-import { BaseError, ContractFunctionRevertedError } from "viem";
+import { BaseError, ContractFunctionRevertedError, encodeFunctionData } from "viem";
 import type { PublicClient, WalletClient } from "viem";
-import { CTFExchangeAbi } from "./abis";
-import type { Address, Hex, Order } from "./types";
+import { CTFExchangeAbi, VerexCTFExchangeAbi } from "./abis";
+import type { Address, AgentLimit, Hex, Order } from "./types";
 
 function requireAccount(wc: WalletClient) {
   if (!wc.account) throw new Error("walletClient.account required");
@@ -98,6 +98,24 @@ export async function getSafeAddress(
     functionName: "getSafeAddress",
     args: [owner],
   });
+}
+
+/// What `maker` still allows `agent` on this exchange. Both fields are 0 when
+/// there is no approval. Rejects on an exchange without agent orders (the
+/// legacy `CTFExchange`, or a `VerexCTFExchange` deployed before them).
+export async function agentLimits(
+  publicClient: PublicClient,
+  exchange: Address,
+  maker: Address,
+  agent: Address,
+): Promise<AgentLimit> {
+  const [remaining, expiry] = await publicClient.readContract({
+    address: exchange,
+    abi: VerexCTFExchangeAbi,
+    functionName: "agentLimits",
+    args: [maker, agent],
+  });
+  return { remaining, expiry };
 }
 
 /// A revert from an exchange call, decoded against the exchange ABI.
@@ -266,6 +284,18 @@ export async function cancelOrder(
   const hash = await walletClient.writeContract(request);
   await publicClient.waitForTransactionReceipt({ hash });
   return hash;
+}
+
+/// Calldata for `exchange.setAgent(agent, cap, expiry)`. The caller's own
+/// entry is the one that changes, so the maker sends it from their wallet.
+/// `cap` is jUSD (6 decimals) and `expiry` Unix seconds. It replaces any
+/// earlier approval of the same agent; a cap of 0 takes the approval away.
+export function encodeSetAgent(args: { agent: Address; cap: bigint; expiry: bigint }): Hex {
+  return encodeFunctionData({
+    abi: VerexCTFExchangeAbi,
+    functionName: "setAgent",
+    args: [args.agent, args.cap, args.expiry],
+  });
 }
 
 // ─────────────────────────────────────────────────────────────────────
