@@ -15,17 +15,23 @@
 // passes in. The verifier is injectable for tests; it defaults to that
 // offline recover.
 //
+// An agent order (type 4) has a second key that may cancel it: the agent that
+// signed it. Its owner is the maker. Cancelling can only take an order off the
+// book, so this holds whatever became of the agent's approval since.
+//
 // Status codes, so a client can tell them apart:
 //   400  the request is malformed (address)
 //   401  the signature does not authenticate `address` — missing, unparsable,
 //        expired, deadline too far ahead, or recovering to someone else
 //   403  it does authenticate `address`, but `address` is not the order's owner
+//        (nor, for an agent order, the agent that signed it)
 // (A cancel that passes these checks can still get 409 from order-cancel.ts:
 // nothing left to cancel, because the order filled or was already closed.)
 
 import { getAddress, isAddress, isHex, recoverTypedDataAddress } from "viem";
 import {
   CANCEL_DEADLINE_MAX_SEC,
+  SignatureType,
   cancelOrderTypedData,
   isSameAddress,
   type Address,
@@ -106,6 +112,10 @@ export async function verifySignedCancel(args: {
   /// The stored order's owner (`order.owner ?? order.maker` for rows written
   /// before the column existed). Any letter case.
   owner: string;
+  /// The stored order's signature type and signer. They matter for an agent
+  /// order only, whose signer may cancel it too.
+  signatureType?: number;
+  signer?: string | null;
   cancel: SignedCancel;
   /// The order's own exchange: `{chainId, verifyingContract: order.exchange}`.
   domain: OrderDomain;
@@ -122,7 +132,8 @@ export async function verifySignedCancel(args: {
   if (!ok) {
     throw statusError(`cancel signature does not recover to ${cancel.address}`, 401);
   }
-  if (!isSameAddress(args.owner, cancel.address)) {
+  const isAgent = args.signatureType === SignatureType.AGENT && isSameAddress(args.signer, cancel.address);
+  if (!isSameAddress(args.owner, cancel.address) && !isAgent) {
     throw statusError("not your order", 403);
   }
 }

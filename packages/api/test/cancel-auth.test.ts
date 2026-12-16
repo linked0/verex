@@ -4,12 +4,13 @@
 // The rule (smart wallets, spec WP9a and §8 item 18): the signature must
 // recover to `address`, and `address` must be the order's owner — the EOA
 // behind it (the maker for a plain/7702 order, the Safe's owner for type 2,
-// the account's owner for type 3). Checked offline.
+// the account's owner for type 3). An agent order (type 4) can be cancelled by
+// the agent that signed it as well. Checked offline.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { verifyTypedData } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
-import { signCancelOrder, CANCEL_DEADLINE_MAX_SEC, type OrderDomain } from "@verex/sdk";
+import { signCancelOrder, CANCEL_DEADLINE_MAX_SEC, SignatureType, type OrderDomain } from "@verex/sdk";
 
 import {
   parseSignedCancel,
@@ -50,10 +51,18 @@ async function authorize(
   b: SignedCancelBody,
   orderId = ORDER_ID,
   orderOwner: string = maker.address,
-  opts: { domain?: OrderDomain; verify?: CancelVerifier } = {},
+  opts: { domain?: OrderDomain; verify?: CancelVerifier; signatureType?: number; signer?: string | null } = {},
 ) {
   const cancel = parseSignedCancel(b, NOW);
-  await verifySignedCancel({ orderId, owner: orderOwner, cancel, domain: opts.domain ?? DOMAIN, verify: opts.verify });
+  await verifySignedCancel({
+    orderId,
+    owner: orderOwner,
+    signatureType: opts.signatureType,
+    signer: opts.signer,
+    cancel,
+    domain: opts.domain ?? DOMAIN,
+    verify: opts.verify,
+  });
 }
 
 /// viem's offline verifyTypedData (ECDSA; no client, so no ERC-1271).
@@ -162,6 +171,40 @@ test("owner rule: claiming the Safe (maker) address instead of the owner fails �
 
 test("owner rule: someone else's valid signature → 403, even for the same maker", async () => {
   await rejectsWith(authorize(await body({ signer: stranger, address: stranger.address })), 403, /not your order/);
+});
+
+// `maker` owns the order; `agent` signed it.
+const agent = privateKeyToAccount("0x4bbbf85ce3377467afe5d46f804f221813b2bb87f24d81f60f1fcdbf7cbf4356"); // anvil #7
+const AGENT_ORDER = { signatureType: SignatureType.AGENT, signer: agent.address };
+
+test("agent order: the agent that signed it can cancel it, and so can the owner", async () => {
+  await authorize(await body({ signer: agent, address: agent.address }), ORDER_ID, maker.address, AGENT_ORDER);
+  await authorize(await body({}), ORDER_ID, maker.address, AGENT_ORDER);
+  // Addresses compare without regard to case.
+  const lower = { ...AGENT_ORDER, signer: agent.address.toLowerCase() };
+  await authorize(await body({ signer: agent, address: agent.address }), ORDER_ID, maker.address, lower);
+});
+
+test("agent order: anyone else → 403, and a forged claim to be the agent → 401", async () => {
+  await rejectsWith(
+    authorize(await body({ signer: stranger, address: stranger.address }), ORDER_ID, maker.address, AGENT_ORDER),
+    403,
+    /not your order/,
+  );
+  await rejectsWith(
+    authorize(await body({ signer: stranger, address: agent.address }), ORDER_ID, maker.address, AGENT_ORDER),
+    401,
+    /does not recover to/,
+  );
+});
+
+test("the signer rule is for type 4 only: on any other order the signer alone is not enough → 403", async () => {
+  const b = await body({ signer: agent, address: agent.address });
+  for (const signatureType of [SignatureType.EOA, SignatureType.POLY_GNOSIS_SAFE, SignatureType.POLY_1271, undefined]) {
+    await rejectsWith(authorize(b, ORDER_ID, maker.address, { signatureType, signer: agent.address }), 403, /not your order/);
+  }
+  // The owner's other orders are not the agent's either: a row without a signer.
+  await rejectsWith(authorize(b, ORDER_ID, maker.address, { signatureType: SignatureType.AGENT, signer: null }), 403, /not your order/);
 });
 
 test("mixed case (§8 item 19): a lowercase stored owner and a checksummed address match", async () => {

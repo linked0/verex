@@ -49,6 +49,11 @@ export interface FillFailureFacts {
   /// token balance + `isApprovedForAll` for a SELL, both toward the exchange.
   makerFundsOk: boolean;
   takerFundsOk: boolean;
+  /// Agent orders (type 4) only, absent for the rest: the cap the maker gave
+  /// its agent covers this fill. `validateOrder` can't tell, since it doesn't
+  /// know the fill, and it passes while any of the cap is left.
+  makerCapOk?: boolean;
+  takerCapOk?: boolean;
   /// The failure was not a contract revert.
   transient: boolean;
   /// Optional detail for the reason text (a decoded revert name).
@@ -71,9 +76,11 @@ export function classifyFillFailure(f: FillFailureFacts): FillClassification {
   if (!f.makerValid) return { fault: "maker", reason: withDetail("settlement fault: maker order is no longer valid", f.makerError) };
   if (!f.makerReceiveOk) return { fault: "maker", reason: "settlement fault: maker cannot receive outcome tokens (onERC1155Received)" };
   if (!f.makerFundsOk) return { fault: "maker", reason: "settlement fault: maker balance or approval does not cover the fill" };
+  if (f.makerCapOk === false) return { fault: "maker", reason: "settlement fault: the cap on the maker's agent does not cover the fill" };
   if (!f.takerValid) return { fault: "taker", reason: withDetail("settlement fault: taker order is no longer valid", f.takerError) };
   if (!f.takerReceiveOk) return { fault: "taker", reason: "settlement fault: taker cannot receive outcome tokens (onERC1155Received)" };
   if (!f.takerFundsOk) return { fault: "taker", reason: "settlement fault: taker balance or approval does not cover the fill" };
+  if (f.takerCapOk === false) return { fault: "taker", reason: "settlement fault: the cap on the taker's agent does not cover the fill" };
   return { fault: "unknown", reason: "settlement reverted for a reason neither order explains" };
 }
 

@@ -1,4 +1,4 @@
-// Client-order signer checks (order-verify.ts): signature types 0, 2 and 3,
+// Client-order signer checks (order-verify.ts): signature types 0, 2, 3 and 4,
 // the 7702 delegate allowlist, the nonce and validateOrder mapping. Offline —
 // viem local accounts and a stubbed chain reader; no database, no RPC.
 // Run: `pnpm --filter @verex/api test`.
@@ -15,6 +15,7 @@ import {
   limitAmountsE6,
   signOrder,
   type Address,
+  type AgentLimit,
   type Hex,
   type Order,
 } from "@verex/sdk";
@@ -40,6 +41,8 @@ interface StubOptions {
   safeFactory?: Address;
   safeOf?: (owner: Address) => Address;
   receiver?: boolean;
+  /// What the maker allows the agent; null = an exchange without agent orders.
+  agentLimit?: AgentLimit | null;
   validate?: (order: Order) => void;
 }
 
@@ -68,6 +71,7 @@ function stubReader(o: StubOptions = {}, owners: Record<string, Address> = {}): 
     },
     probeErc1155Receiver: async () => o.receiver ?? true,
     hybridAddressFor: (owner) => hybridAddressFor(owner),
+    agentLimit: async () => (o.agentLimit === undefined ? { remaining: 0n, expiry: 0n } : o.agentLimit),
   };
 }
 
@@ -193,6 +197,131 @@ test("type 0: an `owner` in the body that is not the maker → 400", async () =>
 test("type 1 is always rejected", async () => {
   const o = await order({ maker: alice.address, signer: alice.address, type: SignatureType.POLY_PROXY });
   await rejects400(verifyOrderSignature(o, ctx(stubReader())), /signatureType 1/);
+});
+
+// ── type 4 (agent) ──────────────────────────────────────────────────────────
+// alice is the owner and the maker, bob's key is the agent.
+
+const NOW = 1_900_000_000;
+const LIVE: AgentLimit = { remaining: 50_000_000n, expiry: BigInt(NOW + 3600) };
+
+const agentOrder = (over: Partial<Parameters<typeof order>[0]> = {}) =>
+  order({
+    maker: alice.address,
+    signer: bob.address,
+    signWith: bob,
+    type: SignatureType.AGENT,
+    exchange: EXCHANGE_B,
+    ...over,
+  });
+
+const agentCtx = (o: StubOptions = {}, extra: Parameters<typeof ctx>[1] = {}) => ({
+  ...ctx(stubReader({ agentLimit: LIVE, ...o }), { kind: "erc1271", exchange: EXCHANGE_B, ...extra }),
+  nowSec: NOW,
+});
+
+test("type 4: a BUY signed by an approved agent passes, and the owner is the maker", async () => {
+  const r = await verifyOrderSignature(await agentOrder(), agentCtx());
+  assert.deepEqual(r, { signer: bob.address, owner: alice.address, signatureType: SignatureType.AGENT });
+});
+
+test("type 4: the limit is read for this exchange, maker and agent", async () => {
+  const asked: Address[][] = [];
+  const c = agentCtx();
+  c.reader.agentLimit = async (...args) => {
+    asked.push(args);
+    return LIVE;
+  };
+  await verifyOrderSignature(await agentOrder(), c);
+  assert.deepEqual(asked, [[EXCHANGE_B, alice.address, bob.address]]);
+});
+
+test("type 4: an active exchange without agent orders → 400", async () => {
+  const onA = await agentOrder({ exchange: EXCHANGE_A });
+  await rejects400(
+    verifyOrderSignature(onA, agentCtx({}, { kind: "legacy", exchange: EXCHANGE_A })),
+    /needs an exchange with agent orders/,
+  );
+  // The ERC-1271 exchange from before agent orders: `agentLimits` reverts.
+  await rejects400(verifyOrderSignature(await agentOrder(), agentCtx({ agentLimit: null })), /needs an exchange with agent orders/);
+});
+
+test("type 4 SELL → 400, with a live approval", async () => {
+  await rejects400(verifyOrderSignature(await agentOrder({ side: "SELL" }), agentCtx()), /side must be BUY/);
+});
+
+test("type 4: maker = signer → 400", async () => {
+  const o = await agentOrder({ signer: alice.address, signWith: alice });
+  await rejects400(verifyOrderSignature(o, agentCtx()), /maker and signer must differ/);
+});
+
+test("type 4: not signed by the agent it names → 400 recovers to", async () => {
+  await rejects400(verifyOrderSignature(await agentOrder({ signWith: alice }), agentCtx()), /recovers to/);
+});
+
+test("type 4: the maker's code follows the type-0 BUY rule", async () => {
+  const codes = (code: Hex) => ({ codes: { [alice.address.toLowerCase()]: code } });
+  const o = await agentOrder();
+  await verifyOrderSignature(o, agentCtx(codes(designatorFor(DELEGATOR_7702))));
+  await rejects400(verifyOrderSignature(o, agentCtx(codes(designatorFor(FOREIGN_DELEGATE)))), /unknown smart-account delegate/);
+  await rejects400(verifyOrderSignature(o, agentCtx(codes(CONTRACT_CODE))), /contract code; signatureType 4/);
+  await rejects400(
+    verifyOrderSignature(o, agentCtx({ ...codes(designatorFor(DELEGATOR_7702)), receiver: false })),
+    /does not accept outcome tokens/,
+  );
+});
+
+test("type 4: an agent the maker never approved, or removed → 400", async () => {
+  const c = agentCtx({ agentLimit: { remaining: 0n, expiry: 0n } });
+  await rejects400(verifyOrderSignature(await agentOrder(), c), /has not approved agent/);
+});
+
+test("type 4: a cap that is used up → 400", async () => {
+  const c = agentCtx({ agentLimit: { remaining: 0n, expiry: LIVE.expiry } });
+  await rejects400(verifyOrderSignature(await agentOrder(), c), /is used up/);
+});
+
+test("type 4: the expiry is held against the real clock, even when validateOrder passes", async () => {
+  const o = await agentOrder();
+  const at = (expiry: number) => agentCtx({ agentLimit: { remaining: 1n, expiry: BigInt(expiry) } });
+  await verifyOrderSignature(o, at(NOW)); // its own second still counts, as on the exchange
+  await rejects400(verifyOrderSignature(o, at(NOW - 1)), /expired at/);
+  // Without `nowSec`, this server's clock.
+  const live = Math.floor(Date.now() / 1000);
+  await verifyOrderSignature(o, { ...at(live + 60), nowSec: undefined });
+  await rejects400(verifyOrderSignature(o, { ...at(live - 60), nowSec: undefined }), /expired at/);
+});
+
+test("type 4: the nonce must be the maker's, not the agent's", async () => {
+  const c = agentCtx();
+  c.reader.nonces = async (_ex, account) => (account === alice.address ? 2n : 0n);
+  await verifyOrderSignature(await agentOrder({ nonce: 2n }), c);
+  await rejects400(verifyOrderSignature(await agentOrder({ nonce: 0n }), c), /nonce must be 2/);
+});
+
+test("type 4: the exchange's own validation still decides", async () => {
+  const c = agentCtx({
+    validate: () => {
+      throw new ExchangeRevertError("validateOrder", "InvalidSignature", [], null);
+    },
+  });
+  await rejects400(verifyOrderSignature(await agentOrder(), c), /InvalidSignature/);
+});
+
+test("type 4: an `owner` in the body that is not the maker → 400", async () => {
+  await verifyOrderSignature(await agentOrder(), agentCtx({}, { owner: alice.address }));
+  await rejects400(verifyOrderSignature(await agentOrder(), agentCtx({}, { owner: bob.address })), /does not match/);
+});
+
+test("type 4: an RPC failure while reading the limit is not a 400", async () => {
+  const c = agentCtx();
+  c.reader.agentLimit = async () => {
+    throw new Error("HTTP request failed");
+  };
+  await assert.rejects(verifyOrderSignature(await agentOrder(), c), (e: any) => {
+    assert.equal(e.statusCode, undefined);
+    return true;
+  });
 });
 
 // ── type 2 (Safe) ───────────────────────────────────────────────────────────

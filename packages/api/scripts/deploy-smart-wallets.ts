@@ -853,7 +853,7 @@ async function verify(ctx: Ctx): Promise<{ failures: number; pending: number }> 
   ok(await rc<boolean>(ctx.ctf, ERC1155_ABI, "isApprovedForAll", [ctx.operator, B]), "CTF.isApprovedForAll(operator, B)");
 
   // Registry on B for every Market row (both directions).
-  const markets = await ctx.prisma.market.findMany({ select: { slug: true, yesTokenId: true, noTokenId: true, conditionId: true } });
+  const markets = await ctx.prisma.market.findMany({ select: { slug: true, yesTokenId: true, noTokenId: true, conditionId: true, groupId: true } });
   let registered = 0;
   const missing: string[] = [];
   for (const m of markets) {
@@ -915,7 +915,9 @@ async function verify(ctx: Ctx): Promise<{ failures: number; pending: number }> 
       markets: { slug: string; status: string; yesTokenId: string; conditionId: string }[];
     };
     const jays = res.markets.filter((m) => !m.slug.startsWith("e2e-sw-"));
-    ok(jays.length === 11, `/markets lists ${jays.length} non-e2e markets (expected 11)`);
+    // /markets leaves out the members of a group, so count the same rows in the database.
+    const expected = markets.filter((m) => m.groupId === null && !m.slug.startsWith("e2e-sw-")).length;
+    ok(jays.length === expected, `/markets lists ${jays.length} non-e2e markets (the database has ${expected})`);
     if (existsSync(SNAPSHOT_PATH)) {
       const snap = JSON.parse(readFileSync(SNAPSHOT_PATH, "utf8")) as { slug: string; status: string; yesTokenId: string; conditionId: string }[];
       const same = snap.filter((s) => {

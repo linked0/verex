@@ -10,7 +10,9 @@
 //
 // Smart wallets (dec-02-smart-wallets-spec.md, WP9a): client orders may be
 // signature type 0 (plain or 7702 EOA), 2 (Safe) or 3 (ERC-4337 account, on
-// the ERC-1271 exchange); order-verify.ts checks the signer. Every row records
+// the ERC-1271 exchange); order-verify.ts checks the signer. Type 4 is a BUY
+// for the owner's own account signed by an agent key the owner approved on the
+// exchange, within its cap (agent-orders.ts). Every row records
 // its signer, owner (the controlling EOA), signature type and exchange.
 // Matching and the book see only the active exchange's orders (spec T3: the
 // other exchange's orders are "parked", never cancelled). Self-match
@@ -22,8 +24,8 @@ import { randomBytes } from "node:crypto";
 import { encodeFunctionData, parseUnits, formatUnits, getAddress, isAddress } from "viem";
 import type { Prisma } from "@prisma/client";
 import {
-  CTFExchangeAbi,
   ExchangeRevertError,
+  VerexCTFExchangeAbi,
   addressKey,
   checksumAddress,
   hashOrder,
@@ -39,6 +41,7 @@ import {
 } from "@verex/sdk";
 import { prisma } from "./db";
 import { loadChain, account, makeWalletClient, type ChainCtx } from "./chain";
+import { readAgentLimit, reserveAgentBudget } from "./agent-orders";
 import { parseSignedCancel, verifySignedCancel, type SignedCancelBody } from "./cancel-auth";
 import { cancelForFault, cancelIfOpen, reopenOrCancelMaker, type CancelOutcome } from "./order-cancel";
 import { chainOrderReader, probeErc1155Receiver, verifyOrderSignature, type VerifiedSigner } from "./order-verify";
@@ -83,7 +86,7 @@ export interface PlaceOrderRequest {
   /// slippage policy, not the server's.
   signedOrder?: SignedOrder;
   /// With a type-3 `signedOrder`: the EOA that controls the smart account
-  /// (signer = maker = the account there). Optional for types 0 and 2, where
+  /// (signer = maker = the account there). Optional for types 0, 2 and 4, where
   /// the order implies it; when sent it must match.
   owner?: string;
   type: "market" | "limit";
@@ -499,6 +502,15 @@ export async function placeOrder(req: PlaceOrderRequest): Promise<PlaceOrderResu
 
   // ── Match + persist, all inside one row-locked transaction ─────────────
   const result = await prisma.$transaction(async (tx) => {
+    // An agent's order must fit in what its owner still allows, next to the
+    // agent's other orders in any market. Locks before the Market row.
+    if (verified?.signatureType === SignatureType.AGENT) {
+      const agent = verified.signer;
+      await reserveAgentBudget(tx, { exchange: exchangeAddr, maker: user, agent }, clientOrder!.makerAmount, async () => {
+        const limit = await readAgentLimit(chain.exchangeReader(exchangeAddr), user, agent);
+        return limit?.remaining ?? 0n;
+      });
+    }
     // Serialize matching per market.
     await tx.$queryRaw`SELECT id FROM "Market" WHERE id = ${market.id} FOR UPDATE`;
 
@@ -812,7 +824,8 @@ export async function cancelOpenOrder(orderId: string, accountIndex: number): Pr
 /// (rules and status codes in cancel-auth.ts). The owner is the EOA behind the
 /// order (a Safe's or a smart account's owner, or the maker itself), and the
 /// signature's domain is the order's own exchange, so a parked order can be
-/// cancelled too. Verified offline (§8 item 18).
+/// cancelled too. An agent order can be cancelled by the agent that signed it
+/// as well. Verified offline (§8 item 18).
 export async function cancelOpenOrderSigned(
   orderId: string,
   body: SignedCancelBody,
@@ -826,6 +839,8 @@ export async function cancelOpenOrderSigned(
     orderId,
     // Rows from before the owner column carry the maker, which owned them.
     owner: order.owner ?? order.maker,
+    signatureType: order.signatureType,
+    signer: order.signer,
     cancel,
     domain: {
       chainId: chain.chainId,
@@ -985,9 +1000,9 @@ interface SettlePayload {
 }
 
 /// Facts for settle-fault.ts after a fill reverted: is each order still valid
-/// on its exchange, can its BUY side receive the tokens, and do balance and
-/// approval cover this fill? Reads only. An RPC failure here propagates, so
-/// the job retries rather than blaming anyone.
+/// on its exchange, can its BUY side receive the tokens, and do balance,
+/// approval and (for an agent order) the cap cover this fill? Reads only. An
+/// RPC failure here propagates, so the job retries rather than blaming anyone.
 async function gatherFillFacts(args: {
   chain: ChainCtx;
   exchange: Address;
@@ -1036,13 +1051,21 @@ async function gatherFillFacts(args: {
     return balance >= fillE6 && approved;
   };
 
-  const [makerV, takerV, makerReceiveOk, takerReceiveOk, makerFundsOk, takerFundsOk] = await Promise.all([
+  const capOk = async (o: SignedOrder, fillE6: bigint): Promise<boolean | undefined> => {
+    if (o.signatureType !== SignatureType.AGENT) return undefined;
+    const limit = await readAgentLimit(reader, o.maker, o.signer);
+    return limit !== null && limit.remaining >= fillE6;
+  };
+
+  const [makerV, takerV, makerReceiveOk, takerReceiveOk, makerFundsOk, takerFundsOk, makerCapOk, takerCapOk] = await Promise.all([
     validity(args.maker),
     validity(args.taker),
     receiveOk(args.maker),
     receiveOk(args.taker),
     fundsOk(args.maker, args.makerFillE6),
     fundsOk(args.taker, args.takerFillE6),
+    capOk(args.maker, args.makerFillE6),
+    capOk(args.taker, args.takerFillE6),
   ]);
   return {
     makerValid: makerV.ok,
@@ -1051,6 +1074,8 @@ async function gatherFillFacts(args: {
     takerReceiveOk,
     makerFundsOk,
     takerFundsOk,
+    makerCapOk,
+    takerCapOk,
     transient: false,
     makerError: makerV.error,
     takerError: takerV.error,
@@ -1179,6 +1204,8 @@ async function storeSentFill(jobId: string, makerOrderId: string, txHash: Hex | 
 /// calls `broadcast()`; the SDK's matchOrders only returns the hash after its
 /// receipt wait. A simulation revert throws viem's
 /// ContractFunctionExecutionError (isRevertError reads it as a revert).
+/// `matchOrders` is the same on A and B; B's ABI also names the errors of an
+/// agent order, so the log can say which one it was.
 async function prepareMatchOrders(
   chain: ChainCtx,
   exchange: Address,
@@ -1192,12 +1219,12 @@ async function prepareMatchOrders(
   const args = [orderForCall(taker), [orderForCall(maker)], takerFillE6, [makerFillE6]] as const;
   await chain.publicClient.simulateContract({
     address: exchange,
-    abi: CTFExchangeAbi,
+    abi: VerexCTFExchangeAbi,
     functionName: "matchOrders",
     args,
     account: operator.account,
   });
-  const data = encodeFunctionData({ abi: CTFExchangeAbi, functionName: "matchOrders", args });
+  const data = encodeFunctionData({ abi: VerexCTFExchangeAbi, functionName: "matchOrders", args });
   return presignTransaction(operator, { to: exchange, data });
 }
 
