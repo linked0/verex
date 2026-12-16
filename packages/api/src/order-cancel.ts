@@ -32,6 +32,10 @@
 
 import type { Prisma, PrismaClient } from "@prisma/client";
 
+/// The order writes below run on the client or inside an interactive
+/// transaction (SETTLE_MATCH's fill give-back, book.ts).
+type OrderWriter = Pick<PrismaClient, "order"> | Prisma.TransactionClient;
+
 /// What a cancel did, as of the moment it held the row lock.
 export interface CancelOutcome {
   orderId: string;
@@ -94,7 +98,8 @@ export async function cancelIfOpen(db: PrismaClient, orderId: string): Promise<C
   const decision = await db.$transaction(
     async (tx) => {
       // One row lock, never the Market lock: this joins no lock cycle with
-      // placeOrder (Market → Orders), onFailed (Order → Market) or resolve.
+      // placeOrder (Market → Orders), the SETTLE_MATCH give-back (Market →
+      // Orders, book.ts giveBackFill) or resolve.
       // It waits out an in-flight match or compensation, then reads the
       // committed row (READ COMMITTED: each statement sees the latest commit).
       const locked = await tx.$queryRaw<{ id: string }[]>`
@@ -141,7 +146,7 @@ export async function cancelIfOpen(db: PrismaClient, orderId: string): Promise<C
 /// now. CANCELLED and EXPIRED rows are never touched, so a cancel sticks
 /// either way. The two writes match disjoint rows; at most one changes it.
 export function reopenOrCancelMaker(
-  db: PrismaClient,
+  db: OrderWriter,
   makerOrderId: string,
 ): [Prisma.PrismaPromise<Prisma.BatchPayload>, Prisma.PrismaPromise<Prisma.BatchPayload>] {
   return [
@@ -154,4 +159,20 @@ export function reopenOrCancelMaker(
       data: { status: "CANCELLED" },
     }),
   ];
+}
+
+/// SETTLE_MATCH's status write for an order whose fill failed *because of
+/// that order* (a settlement fault, settle-fault.ts): it is taken off the book
+/// for good with the reason recorded, instead of being reopened to fail the
+/// next taker too. A row already CANCELLED or EXPIRED keeps its status and its
+/// own reason (a cancel the owner asked for stays theirs).
+export function cancelForFault(
+  db: OrderWriter,
+  orderId: string,
+  reason: string,
+): Prisma.PrismaPromise<Prisma.BatchPayload> {
+  return db.order.updateMany({
+    where: { id: orderId, status: { notIn: ["CANCELLED", "EXPIRED"] } },
+    data: { status: "CANCELLED", cancelReason: reason.slice(0, 500) },
+  });
 }

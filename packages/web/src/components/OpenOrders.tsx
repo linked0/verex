@@ -1,8 +1,15 @@
 "use client";
 
-// An external wallet's resting orders, each with a Cancel that the wallet
-// signs (CancelOrder{orderId, deadline}). A demo wallet never renders this —
-// verex holds its key, so it cancels by index.
+// The resting orders of a wallet that signs for itself (an external wallet or
+// the Verex wallet, trading as itself, from its Safe or from its smart
+// account), each with a Cancel that the owner signs (CancelOrder{orderId,
+// deadline}) through the trading account's kind adapter (lib/wallet-kinds),
+// over the domain of the exchange the order was signed for. A demo wallet
+// never renders this — verex holds its key, so it cancels by index.
+//
+// Orders are listed by the trading account's address (the maker). A row
+// signed for the exchange that isn't active is "parked": out of the book
+// until that exchange is active again, and still cancellable.
 
 import * as React from "react";
 import Link from "next/link";
@@ -11,8 +18,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { useLocale } from "@/components/LocaleProvider";
 import { useWallet } from "@/components/WalletProvider";
 import { cancelOrderSigned, getOpenOrdersByAddress, type OpenOrder } from "@/lib/api";
-import { readySigner, signCancel } from "@/lib/wallet-signing";
-import { walletErrorText } from "@/lib/wallets";
+import { accountKey, actionErrorText, adapterFor, canSignFor, capabilitiesFor, kindContext } from "@/lib/wallet-kinds";
 
 export function OpenOrders({
   slug,
@@ -25,11 +31,16 @@ export function OpenOrders({
   reloadKey?: number;
   onChanged?: () => void;
 }) {
-  const { address, provider, wallet } = useWallet();
+  const { address, provider, owner, tradingAccount } = useWallet();
   const { t } = useLocale();
   const [orders, setOrders] = React.useState<OpenOrder[] | null>(null);
   const [busyId, setBusyId] = React.useState<string | null>(null);
   const [note, setNote] = React.useState<{ ok: boolean; text: string } | null>(null);
+  const canSign = canSignFor(owner, provider) && tradingAccount !== null;
+  // The account as it was read, stable across renders that rebuild the same one.
+  const acctKey = accountKey(tradingAccount);
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- `acctKey` describes `tradingAccount`
+  const account = React.useMemo(() => tradingAccount, [acctKey]);
 
   const load = React.useCallback(async () => {
     if (!address) return;
@@ -42,14 +53,16 @@ export function OpenOrders({
     void load();
   }, [load, reloadKey]);
 
-  const cancel = async (id: string) => {
-    if (!provider || !address || wallet.kind !== "external") return;
-    setBusyId(id);
+  const cancel = async (o: OpenOrder) => {
+    if (!canSign || !owner || !account) return;
+    setBusyId(o.id);
     setNote(null);
     try {
-      const signer = await readySigner({ provider, rdns: wallet.rdns, address });
-      const { signature, deadline } = await signCancel(signer, id);
-      const res = await cancelOrderSigned(id, { address, signature, deadline });
+      const ctx = await kindContext({ owner, provider, tradingAccount: account });
+      const adapter = adapterFor(account, capabilitiesFor(owner));
+      // The owner signs, over the order's own exchange; `address` is the owner.
+      const { address: signedBy, signature, deadline } = await adapter.signCancel(ctx, o);
+      const res = await cancelOrderSigned(o.id, { address: signedBy, signature, deadline });
       // Say what actually happened: part may have filled before the cancel.
       setNote({
         ok: true,
@@ -74,7 +87,7 @@ export function OpenOrders({
         });
         onChanged?.();
       } else {
-        setNote({ ok: false, text: walletErrorText(e, t) });
+        setNote({ ok: false, text: actionErrorText(e, t) });
       }
     } finally {
       setBusyId(null);
@@ -95,7 +108,10 @@ export function OpenOrders({
             const size = Number(o.size);
             const filled = Number(o.sizeFilled);
             return (
-              <li key={o.id} className="flex items-center gap-2 rounded-md border px-2.5 py-1.5 text-xs">
+              <li
+                key={o.id}
+                className={`flex items-center gap-2 rounded-md border px-2.5 py-1.5 text-xs${o.parked ? " border-dashed" : ""}`}
+              >
                 <div className="min-w-0 flex-1">
                   {!slug && (
                     <Link href={`/market/${o.market.slug}`} className="block truncate font-medium hover:underline">
@@ -118,13 +134,18 @@ export function OpenOrders({
                       · {t("orders.filled", { n: filled.toFixed(2) })}
                     </span>
                   )}
+                  {o.parked && (
+                    <span className="mt-0.5 block text-[11px] leading-snug text-muted-foreground">
+                      {t("orders.parked")}
+                    </span>
+                  )}
                 </div>
                 <Button
                   variant="outline"
                   size="sm"
                   className="h-7 shrink-0 px-2 text-xs"
-                  disabled={busyId !== null || !provider}
-                  onClick={() => void cancel(o.id)}
+                  disabled={busyId !== null || !canSign}
+                  onClick={() => void cancel(o)}
                 >
                   {busyId === o.id ? t("orders.cancelling") : t("orders.cancel")}
                 </Button>

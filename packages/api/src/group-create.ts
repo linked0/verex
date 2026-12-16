@@ -287,7 +287,11 @@ registerHandler("CREATE_GROUP", {
     const p = job.payload as unknown as CreatePayload;
     const chain = await loadChain();
     const ct = chain.ctAs(0);
-    const exchange = chain.exchangeAs(0);
+    // Smart wallets (dec-02 spec WP9b): register every new market on exchange
+    // A and, once deploy-smart-wallets.ts has recorded it, exchange B, so the
+    // market trades on whichever of the two is active now or after a flip.
+    const exchange = chain.exchangeFor(chain.legacyExchangeAddr);
+    const alsoRegisterOn = chain.exchange1271Addr ? [chain.exchangeFor(chain.exchange1271Addr)] : [];
     const liquidityE6 = BigInt(p.liquidityE6);
     const total = p.outcomes.length;
     const createdSlugs: string[] = [];
@@ -321,6 +325,7 @@ registerHandler("CREATE_GROUP", {
         const onchain = await createBinaryMarketOnChain({
           ct,
           exchange,
+          alsoRegisterOn,
           jusdAddr: chain.jusdAddr,
           operator: chain.operator,
           questionKey: `verex:${memberSlug}:${job.id}`,
@@ -362,6 +367,7 @@ registerHandler("CREATE_GROUP", {
       const onchain = await createBinaryMarketOnChain({
         ct,
         exchange,
+        alsoRegisterOn,
         jusdAddr: chain.jusdAddr,
         operator: chain.operator,
         questionKey: `verex:${memberSlug}:${job.id}`,

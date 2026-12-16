@@ -24,16 +24,35 @@ export type AnnouncedWallet = { info: WalletInfo; provider: Eip1193Provider };
 
 export const METAMASK_RDNS = "io.metamask";
 export const JAYVERSE_RDNS = "xyz.jaylabs.jayverse.testwallet";
+/// The Coinbase Wallet browser extension (jay, 2026-12-07: "add also coinbase
+/// wallet"). The same rdns wagmi's Coinbase connector matches on.
+export const COINBASE_RDNS = "com.coinbase.wallet";
 
-/// The wallets the dropdown offers, in order. MetaMask is always listed (as
-/// "install" when absent); Jayverse Wallet only once it announces itself.
-export const KNOWN_WALLETS: { rdns: string; name: string; installUrl?: string }[] = [
-  { rdns: METAMASK_RDNS, name: "MetaMask", installUrl: "https://metamask.io/download/" },
+/// The wallets the dropdown offers, in order. A wallet with an `installUrl`
+/// (MetaMask, Coinbase Wallet) is always listed, as "install" when absent;
+/// Jayverse Wallet only once it announces itself. `addsChain`: on 4902
+/// (unknown chain) `ensureChain` may add the chain — only for wallets that
+/// send that numeric code.
+export const KNOWN_WALLETS: { rdns: string; name: string; installUrl?: string; addsChain?: boolean }[] = [
+  { rdns: METAMASK_RDNS, name: "MetaMask", installUrl: "https://metamask.io/download/", addsChain: true },
   { rdns: JAYVERSE_RDNS, name: "Jayverse Wallet" },
+  {
+    rdns: COINBASE_RDNS,
+    name: "Coinbase Wallet",
+    installUrl: "https://chromewebstore.google.com/detail/coinbase-wallet-extension/hnfanknocfeofbddgcijnmhnfnkdnaad",
+    addsChain: true,
+  },
 ];
 
+/// The Verex wallet (spec dec-02 T9): a key generated and kept in this browser
+/// (lib/local-wallet.ts), offered only while `/config.localWalletAllowed`.
+/// Deliberately NOT in KNOWN_WALLETS: `watchWallets` keeps only announced
+/// rdns values from that list, and no extension may claim to be this one.
+export const VEREX_LOCAL = "xyz.verex.local";
+export const VEREX_LOCAL_NAME = "Verex wallet";
+
 export const walletName = (rdns: string) =>
-  KNOWN_WALLETS.find((w) => w.rdns === rdns)?.name ?? rdns;
+  rdns === VEREX_LOCAL ? VEREX_LOCAL_NAME : (KNOWN_WALLETS.find((w) => w.rdns === rdns)?.name ?? rdns);
 
 /// Listen for announcements, then ask every wallet to announce. Returns the
 /// unsubscribe. Only the known rdns values are kept; the first announcement
@@ -80,6 +99,15 @@ export function walletErrorCode(e: unknown): number | undefined {
 /// `{message}`, so this is a nicety for MetaMask, never something to rely on.
 export const isUserRejection = (e: unknown) => walletErrorCode(e) === 4001;
 
+/// The wallet doesn't implement the method (-32601 from the node a wallet
+/// proxies to, 4200 "unsupported method"), or won't answer it for this
+/// account (4100). The `wallet_getCapabilities` probe treats all three as
+/// "no batching here" and falls back to separate transactions.
+export const isMethodUnsupported = (e: unknown) => {
+  const code = walletErrorCode(e);
+  return code === -32601 || code === 4200 || code === 4100;
+};
+
 /// One line for the UI.
 export function walletErrorText(e: unknown, t: Translate): string {
   if (e instanceof WalletStepError) return t(e.key, e.vars);
@@ -112,9 +140,10 @@ export type ChainTarget = {
 /// Put the wallet on `target.chainId`, or throw. Returns the chain id read back
 /// afterwards, so a wallet that "succeeds" without switching is caught here.
 ///
-/// MetaMask only: on 4902 (unknown chain) it adds the chain, then switches
-/// again if the add didn't. Numeric codes are never relied on for the Jayverse
-/// extension — it sends only `{message}`, so any failure there is just shown.
+/// MetaMask and Coinbase Wallet only (`addsChain`): on 4902 (unknown chain) it
+/// adds the chain, then switches again if the add didn't. Numeric codes are
+/// never relied on for the Jayverse extension — it sends only `{message}`, so
+/// any failure there is just shown.
 /// A 4001 (user cancelled) becomes a message naming the step that was
 /// cancelled.
 export async function ensureChain(
@@ -137,7 +166,8 @@ export async function ensureChain(
   try {
     await switchTo();
   } catch (e) {
-    if (rdns !== METAMASK_RDNS || walletErrorCode(e) !== 4902) throw e;
+    const addsChain = KNOWN_WALLETS.some((w) => w.rdns === rdns && w.addsChain);
+    if (!addsChain || walletErrorCode(e) !== 4902) throw e;
     if (!target.rpcUrl || !target.nativeSymbol) {
       throw new WalletStepError("wallet.chainNotAdded", { chainId: want });
     }

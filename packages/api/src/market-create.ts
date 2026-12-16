@@ -6,6 +6,7 @@
 // stopped instead of double-splitting inventory:
 //   - prepareCondition: the CTF reverts on re-prepare → caught + continued
 //   - registerToken: the exchange reverts AlreadyRegistered → caught + continued
+//     (on every exchange given: A, and B once it exists)
 //   - split: skipped when the operator already holds the inventory
 //
 // ── Two oracles, one function.
@@ -74,6 +75,11 @@ export interface UmaCreateArgs {
 export async function createBinaryMarketOnChain(args: {
   ct: CTClient;
   exchange: ExchangeClient;
+  /// Further exchanges to register the market's tokens on (smart wallets,
+  /// dec-02 spec WP9b): a market must be tradable on exchange A and, once it
+  /// is deployed, exchange B, whichever of the two is active. Same idempotent
+  /// registerToken as `exchange`.
+  alsoRegisterOn?: ExchangeClient[];
   jusdAddr: Address;
   operator: Address;
   /// Question key, e.g. "verex:eth-above-10k-2026:<nonce>" — hashed into the
@@ -99,10 +105,12 @@ export async function createBinaryMarketOnChain(args: {
 
   const ids = await args.ct.getBinaryPositionIds(args.jusdAddr, conditionId);
 
-  try {
-    await args.exchange.registerToken(ids.yes, ids.no, conditionId);
-  } catch (e: any) {
-    if (!/AlreadyRegistered/i.test(e?.message ?? String(e))) throw e;
+  for (const exchange of [args.exchange, ...(args.alsoRegisterOn ?? [])]) {
+    try {
+      await exchange.registerToken(ids.yes, ids.no, conditionId);
+    } catch (e: any) {
+      if (!/AlreadyRegistered/i.test(e?.message ?? String(e))) throw e;
+    }
   }
 
   // Inventory is minted by splitting the operator's jUSD, which is independent

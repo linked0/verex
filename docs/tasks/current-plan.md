@@ -54,6 +54,8 @@ with the last full roadmap audit at [2026-08-18](../history/2026-08-18-verex-his
 wave 2 UMA work at [2026-08-05](../history/2026-08-05-verex-history.md) /
 [2026-08-06](../history/2026-08-06-verex-history.md).
 
+**Active since 2026-12-02 — smart wallets, all three designs (local fork only).** jay asked to "implement all the three in whole from item #5033": (A) EIP-7702 at the same address, P1/P2/P4/P5; (B) a Polymarket-style Safe, signature type 2; (C) an ERC-4337 account with a new ERC-1271 order type on a second exchange, B, beside the current one and selected by config. The branch is `claude/verex-smart-wallets`, stacked on phase 1 (`96a1b0b`, PR #30). rabbit's part is in the worktree `~/work/rabbit-wt-smart-wallets`, and jayverse-wallet's is on its own `claude/verex-smart-wallets`. Nothing is committed until jay reviews. **Resume from** `docs/tasks/details/dec-02-smart-wallets-spec.md`: its §0 table holds the wave status, and its §8/§8b rules override the rest. The read-only maps behind it are in `docs/tasks/details/smart-wallets-maps/`.
+
 **Active since 2026-12-01 — wallet dropdown: MetaMask first, then Jayverse Wallet.** jay asked to add
 MetaMask and the Jayverse Wallet extension (`~/work/jayverse-wallet`) to the web's wallet dropdown, so a
 visitor can trade from a wallet verex does not hold (W6 already accepts such orders). Branch

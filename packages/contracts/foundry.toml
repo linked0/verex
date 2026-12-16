@@ -19,3 +19,24 @@ fs_permissions = [
 
 [profile.default.fuzz]
 runs = 256
+
+# ERC-4337 paymaster build (smart wallets WP2). Isolated so OpenZeppelin 5 and
+# account-abstraction v0.7.0 never reach the default build: its own
+# src/test/script/out/cache folders, libraries in lib-aa/ (gitignored; fetch
+# them with scripts/aa-libs.sh), and no remapping auto-detection.
+# Use: FOUNDRY_PROFILE=aa forge build | test | script ...
+[profile.aa]
+src = "src-aa"
+test = "test-aa"
+script = "script-aa"
+out = "out-aa"
+cache_path = "cache-aa"
+# Pinned (aa profile only) so every machine builds the same paymaster bytecode.
+solc_version = "0.8.28"
+libs = ["lib-aa", "lib"]
+auto_detect_remappings = false
+remappings = [
+    "@openzeppelin/contracts/=lib-aa/oz-v5/contracts/",
+    "account-abstraction/=lib-aa/account-abstraction/contracts/",
+    "forge-std/=lib/forge-std/src/",
+]

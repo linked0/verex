@@ -10,12 +10,18 @@ export enum Side {
   SELL = 1,
 }
 
-/// Mirrors Polymarket's `SignatureType` enum. Stage 1 only uses EOA; the
-/// POLY_PROXY / POLY_GNOSIS_SAFE variants are reserved for S7 AA work.
+/// Mirrors Polymarket's `SignatureType` enum, plus Verex's ERC-1271 type.
+///   - EOA (0): maker = signer, ECDSA by the signer (plain or 7702 account).
+///   - POLY_PROXY (1): unused by Verex.
+///   - POLY_GNOSIS_SAFE (2): maker = the owner's Safe, signer = owner.
+///   - POLY_1271 (3): maker = signer = a smart account (ERC-4337
+///     HybridDeleGator); the exchange asks `maker.isValidSignature(digest,
+///     sig)`. Only the ERC-1271 exchange (`VerexCTFExchange`) accepts it.
 export enum SignatureType {
   EOA = 0,
   POLY_PROXY = 1,
   POLY_GNOSIS_SAFE = 2,
+  POLY_1271 = 3,
 }
 
 /// Unsigned order. `signature` is filled in by `signOrder`. Mirrors the

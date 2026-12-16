@@ -10,8 +10,9 @@
 
 import { formatUnits } from "viem";
 import type { Prisma } from "@prisma/client";
+import { isSameAddress } from "@verex/sdk";
 import { prisma } from "./db";
-import { loadChain } from "./chain";
+import { loadChain, type ChainCtx } from "./chain";
 import { lmsrCost, lmsrMaxLoss, type LmsrOutcome } from "./lmsr";
 import { getMmConfig, operatorNetSold, postLadders, MAX_SPREAD_BPS } from "./mm";
 
@@ -78,6 +79,13 @@ async function operatorCash(marketIds: string[]): Promise<Map<string, number>> {
   return new Map(rows.map((r) => [r.marketId, Number(r.cash) || 0]));
 }
 
+/// Orders on the active exchange. A row with no `exchange` predates the
+/// column and belongs to A (`COALESCE(exchange, legacy)`, like book.ts).
+function onActiveExchange(chain: ChainCtx): Prisma.OrderWhereInput {
+  const onActive: Prisma.OrderWhereInput = { exchange: { equals: chain.exchangeAddr, mode: "insensitive" } };
+  return isSameAddress(chain.exchangeAddr, chain.legacyExchangeAddr) ? { OR: [{ exchange: null }, onActive] } : onActive;
+}
+
 export async function mmStatus(): Promise<MmStatus> {
   const chain = await loadChain();
   const config = await getMmConfig();
@@ -109,9 +117,16 @@ export async function mmStatus(): Promise<MmStatus> {
     inventory.set(s.o.id, Number(formatUnits(balances[i] ?? 0n, 6)));
   }
 
-  // Resting MM quotes (best Yes bid/ask per market) + "quoting" flag.
+  // Resting MM quotes (best Yes bid/ask per market) + "quoting" flag. Only
+  // the active exchange's: orders signed for the other one are parked (spec
+  // T3) and quote nothing until a flip brings them back.
   const mmOrders = await prisma.order.findMany({
-    where: { marketId: { in: marketIds }, isMM: true, status: { in: ["OPEN", "PARTIALLY_FILLED"] } },
+    where: {
+      marketId: { in: marketIds },
+      isMM: true,
+      status: { in: ["OPEN", "PARTIALLY_FILLED"] },
+      ...(chain.chainId === 0 ? {} : onActiveExchange(chain)),
+    },
     select: { marketId: true, outcomeId: true, side: true, price: true },
   });
 
@@ -227,7 +242,10 @@ export async function mmStatus(): Promise<MmStatus> {
 // ── Config writes (audited) ────────────────────────────────────────────────
 
 export interface MmConfigWrite {
-  action: "pause" | "resume" | "market-pause" | "market-resume" | "spread";
+  /// "requote" re-posts every ladder and leaves the pause switches alone:
+  /// set-active-exchange.ts sends it after each flip, so the MM quotes on the
+  /// newly active exchange (spec §8 item 1).
+  action: "pause" | "resume" | "market-pause" | "market-resume" | "spread" | "requote";
   /// market-pause / market-resume only.
   slug?: string;
   /// spread only — integer bps, 0..MAX_SPREAD_BPS.
@@ -301,6 +319,15 @@ export async function mmConfigWrite(actor: string, req: MmConfigWrite): Promise<
       await audit(actor, req.action, { slug: req.slug });
       if (pause) await cancelMmOrders(market.id);
       else await postLadders(market.id, Number(market.quoteCenter));
+      break;
+    }
+    case "requote": {
+      // postLadders cancels the market's MM orders on both exchanges and
+      // posts new ones on the active one; it re-reads the pause switches, so
+      // a paused MM stays quiet and `paused` is not touched here.
+      const chain = await loadChain();
+      await audit(actor, "requote", { activeExchange: chain.activeExchangeKind, exchange: chain.exchangeAddr });
+      await repostAll();
       break;
     }
     case "spread": {

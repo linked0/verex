@@ -1,11 +1,22 @@
 // Signed cancel: the checks behind `DELETE /orders/:id {address, signature,
 // deadline}`. Pure — no database, no chain. Run: `pnpm --filter @verex/api test`.
+//
+// The rule (smart wallets, spec WP9a and §8 item 18): the signature must
+// recover to `address`, and `address` must be the order's owner — the EOA
+// behind it (the maker for a plain/7702 order, the Safe's owner for type 2,
+// the account's owner for type 3). Checked offline.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { verifyTypedData } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { signCancelOrder, CANCEL_DEADLINE_MAX_SEC, type OrderDomain } from "@verex/sdk";
 
-import { parseSignedCancel, verifySignedCancel, type SignedCancelBody } from "../src/cancel-auth";
+import {
+  parseSignedCancel,
+  verifySignedCancel,
+  type CancelVerifier,
+  type SignedCancelBody,
+} from "../src/cancel-auth";
 
 const DOMAIN: OrderDomain = {
   chainId: 11155111,
@@ -34,11 +45,19 @@ async function body(opts: {
 }
 
 /// The route's order of operations, minus the DB: parse, then verify against
-/// the stored maker of the order being cancelled.
-async function authorize(b: SignedCancelBody, orderId = ORDER_ID, orderMaker: string = maker.address) {
+/// the stored owner of the order being cancelled.
+async function authorize(
+  b: SignedCancelBody,
+  orderId = ORDER_ID,
+  orderOwner: string = maker.address,
+  opts: { domain?: OrderDomain; verify?: CancelVerifier } = {},
+) {
   const cancel = parseSignedCancel(b, NOW);
-  await verifySignedCancel({ orderId, maker: orderMaker, cancel, domain: DOMAIN });
+  await verifySignedCancel({ orderId, owner: orderOwner, cancel, domain: opts.domain ?? DOMAIN, verify: opts.verify });
 }
+
+/// viem's offline verifyTypedData (ECDSA; no client, so no ERC-1271).
+const viemVerify: CancelVerifier = (typed, address, signature) => verifyTypedData({ address, ...typed, signature });
 
 async function rejectsWith(p: Promise<unknown>, statusCode: number, message: RegExp) {
   await assert.rejects(p, (e: any) => {
@@ -81,7 +100,7 @@ test("invalid address → 400", async () => {
 });
 
 test("forged signer: a stranger signs while claiming the maker's address → 401", async () => {
-  await rejectsWith(authorize(await body({ signer: stranger, address: maker.address })), 401, /recovers to/);
+  await rejectsWith(authorize(await body({ signer: stranger, address: maker.address })), 401, /does not recover to/);
 });
 
 test("forged signer: a stranger signs as itself for the maker's order → 403", async () => {
@@ -100,14 +119,14 @@ test("deadline too far ahead → 401", async () => {
 
 test("deadline tampered after signing → 401", async () => {
   const b = await body({ deadline: NOW + 300 });
-  await rejectsWith(authorize({ ...b, deadline: String(NOW + 301) }), 401, /recovers to/);
+  await rejectsWith(authorize({ ...b, deadline: String(NOW + 301) }), 401, /does not recover to/);
 });
 
 test("wrong order: a signature for one order does not cancel another → 401", async () => {
   // The maker's own valid signature for order X, presented to cancel order Y
   // (also the maker's): the order id is in the signed message, so it fails.
   const forX = await body({ orderId: "cmorder0000xxxxx" });
-  await rejectsWith(authorize(forX, "cmorder0000yyyyy"), 401, /recovers to/);
+  await rejectsWith(authorize(forX, "cmorder0000yyyyy"), 401, /does not recover to/);
 });
 
 test("wrong order: the maker's signature for someone else's order → 403", async () => {
@@ -123,6 +142,56 @@ test("wrong chain: a signature for another chainId → 401", async () => {
   await rejectsWith(
     authorize({ address: maker.address, signature, deadline: String(NOW + 300) }),
     401,
-    /recovers to/,
+    /does not recover to/,
   );
+});
+
+// ── Owner rule (smart wallets) ──────────────────────────────────────────────
+
+const SAFE = "0x5afe00000000000000000000000000000000a11c";
+
+test("owner rule: a Safe order (maker = Safe) is cancelled by its owner's signature", async () => {
+  // The row's maker is the Safe; its owner is the EOA that signed the order.
+  await authorize(await body({}), ORDER_ID, maker.address);
+});
+
+test("owner rule: claiming the Safe (maker) address instead of the owner fails → 401", async () => {
+  // Nobody holds a key for the Safe, so a signature can't recover to it.
+  await rejectsWith(authorize(await body({ address: SAFE }), ORDER_ID, maker.address), 401, /does not recover to/);
+});
+
+test("owner rule: someone else's valid signature → 403, even for the same maker", async () => {
+  await rejectsWith(authorize(await body({ signer: stranger, address: stranger.address })), 403, /not your order/);
+});
+
+test("mixed case (§8 item 19): a lowercase stored owner and a checksummed address match", async () => {
+  await authorize(await body({}), ORDER_ID, maker.address.toLowerCase());
+  await authorize({ ...(await body({})), address: maker.address.toLowerCase() }, ORDER_ID, maker.address);
+});
+
+test("the domain is the order's own exchange: a signature for exchange A doesn't cancel a B order → 401", async () => {
+  const onB: OrderDomain = { ...DOMAIN, verifyingContract: "0x00000000000000000000000000000000000000b2" };
+  await rejectsWith(authorize(await body({}), ORDER_ID, maker.address, { domain: onB }), 401, /does not recover to/);
+});
+
+test("injected verifier: viem's offline verifyTypedData gives the same answers", async () => {
+  await authorize(await body({}), ORDER_ID, maker.address, { verify: viemVerify });
+  await authorize(await body({}), ORDER_ID, maker.address.toLowerCase(), { verify: viemVerify });
+  await rejectsWith(
+    authorize(await body({ signer: stranger, address: maker.address }), ORDER_ID, maker.address, { verify: viemVerify }),
+    401,
+    /does not recover to/,
+  );
+  await rejectsWith(
+    authorize(await body({ signer: stranger, address: stranger.address }), ORDER_ID, maker.address, { verify: viemVerify }),
+    403,
+    /not your order/,
+  );
+});
+
+test("injected verifier: one that throws reads as a malformed signature → 401", async () => {
+  const throwing: CancelVerifier = async () => {
+    throw new Error("bad signature bytes");
+  };
+  await rejectsWith(authorize(await body({}), ORDER_ID, maker.address, { verify: throwing }), 401, /malformed/);
 });

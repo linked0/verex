@@ -17,6 +17,10 @@ next-env.d.ts
 packages/contracts/out/
 packages/contracts/cache/
 packages/contracts/broadcast/
+# `aa` foundry profile: libs fetched by scripts/aa-libs.sh, plus its build output
+packages/contracts/lib-aa/
+packages/contracts/out-aa/
+packages/contracts/cache-aa/
 
 # Environment — deny every .env variant, then re-allow the committed templates.
 # (Listing variants one by one let `.env.staging` slip through: real operator

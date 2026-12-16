@@ -3,7 +3,15 @@ import Fastify from "fastify";
 import cors from "@fastify/cors";
 import { prisma } from "./db";
 import { isAddress, getAddress } from "viem";
-import type { Address } from "@verex/sdk";
+import {
+  DELEGATION_MANAGER,
+  DELEGATOR_7702,
+  ENFORCERS,
+  ENTRY_POINT_07,
+  HYBRID_IMPL,
+  SIMPLE_FACTORY,
+  type Address,
+} from "@verex/sdk";
 import {
   walletSummary,
   walletSummaryByAddress,
@@ -20,6 +28,7 @@ import {
   redeemPosition,
   recordExternalRedeem,
   pendingRedeems,
+  pendingRedeemsByAddress,
 } from "./resolve";
 import { umaLifecycle, umaPropose, umaDispute, umaVote, umaFinalize, type UmaAnswer } from "./uma-demo";
 import { startWorker } from "./worker";
@@ -30,6 +39,7 @@ import {
   getBook,
   openOrders,
   openOrdersByAddress,
+  openOrdersByOwner,
   type PlaceOrderRequest,
 } from "./book";
 import type { SignedCancelBody } from "./cancel-auth";
@@ -45,7 +55,11 @@ import {
 } from "./funding";
 import { mmStatus, mmConfigWrite, type MmConfigWrite } from "./mm-admin";
 import { createMarketGroup, type CreateGroupRequest } from "./group-create";
-import { loadChain, accountAddress, IS_LOCAL_NODE, RPC_URL } from "./chain";
+import { loadChain, accountAddress, IS_LOCAL_NODE, RPC_URL, type ChainCtx } from "./chain";
+import { revertDetail } from "./revert";
+// Registers the RELAY job handler on the worker's "relayer" lane at load
+// (spec §8 item 4); its routes are mounted below with registerRelayerRoutes.
+import { registerRelayerRoutes, relayerSummary } from "./relayer";
 import { walletChainInfo } from "./wallet-chain";
 import { notifyTelegram } from "./telegram-notify";
 
@@ -55,6 +69,63 @@ const app = Fastify({ logger: true });
 app.register(cors, { origin: true });
 
 app.get("/health", async () => ({ status: "ok" }));
+
+/// The MetaMask v1.3.0 delegation framework and ERC-4337 contracts the
+/// smart wallets use exist at these addresses on Sepolia, and so on its fork.
+const SMART_ACCOUNT_CHAIN_ID = 11155111;
+
+/// The smart-wallet half of /config (dec-02-smart-wallets-spec.md §2.6).
+/// `exchange` stays the active exchange; these say which one that is, what
+/// else is deployed, and what the web may offer. The relayer part has its own
+/// guard: a failed budget read must not turn /config into the browse-only
+/// answer.
+async function smartWalletConfig(chain: ChainCtx) {
+  const live = chain.chainId !== 0;
+  let relayer: { address: string; enabled: boolean; dailyBudgetLeftWei: string } | null = null;
+  if (live) {
+    try {
+      const s = await relayerSummary();
+      relayer = s.address
+        ? { address: s.address, enabled: s.enabled, dailyBudgetLeftWei: s.dailyBudgetLeftWei.toString() }
+        : null;
+    } catch (e) {
+      app.log.warn({ err: e }, "/config: relayer summary unavailable");
+    }
+  }
+  return {
+    activeExchange: chain.activeExchangeKind,
+    exchanges: { legacy: chain.legacyExchangeAddr, erc1271: chain.exchange1271Addr },
+    // Set on both exchanges (spec T4); null while Safe trading is off.
+    safeFactory: chain.safeFactoryAddr,
+    smartAccount:
+      chain.chainId === SMART_ACCOUNT_CHAIN_ID
+        ? {
+            delegator: DELEGATOR_7702,
+            delegationManager: DELEGATION_MANAGER,
+            entryPoint: ENTRY_POINT_07,
+            hybridImpl: HYBRID_IMPL,
+            simpleFactory: SIMPLE_FACTORY,
+            enforcers: { ...ENFORCERS },
+          }
+        : null,
+    // ERC-4337 (design C): the web reaches the bundler and the paymaster only
+    // through these API paths (/aa/* is WP13's). Local fork only, and only once
+    // deploy-smart-wallets.ts has recorded the paymaster.
+    aa:
+      live && IS_LOCAL_NODE && chain.paymasterAddr
+        ? {
+            mode: process.env.VEREX_AA_MODE?.trim() === "self-relay" ? ("self-relay" as const) : ("bundler" as const),
+            bundlerPath: "/aa/bundler",
+            paymasterPath: "/aa/paymaster",
+            paymaster: chain.paymasterAddr,
+          }
+        : null,
+    relayer,
+    // The Verex wallet keeps its key in the browser (spec T9): offered only
+    // when this API runs against a loopback node.
+    localWalletAllowed: live && IS_LOCAL_NODE,
+  };
+}
 
 // What this environment can do. The create page asks before offering the UMA
 // oracle: the adapter is deployed per environment (runbook §2b), so on anvil
@@ -86,6 +157,7 @@ app.get("/config", async () => {
       // For wallet_addEthereumChain (spec step 14); public values only — see
       // wallet-chain.ts for why the node's own RPC is served only on loopback.
       ...walletChainInfo(chain.chainId, IS_LOCAL_NODE ? RPC_URL : null),
+      ...(await smartWalletConfig(chain)),
     };
   } catch {
     // No ChainConfig row yet (un-seeded DB) — browse-only, nothing on offer.
@@ -102,6 +174,13 @@ app.get("/config", async () => {
       chainName: null,
       rpcUrl: null,
       nativeSymbol: null,
+      activeExchange: null,
+      exchanges: null,
+      safeFactory: null,
+      smartAccount: null,
+      aa: null,
+      relayer: null,
+      localWalletAllowed: false,
     };
   }
 });
@@ -353,16 +432,6 @@ app.get("/markets/:slug/trades", async (req, reply) => {
   return { trades };
 });
 
-/// Dig the revert reason / custom error name out of viem's nested cause chain —
-/// `shortMessage` alone ("fillOrder reverted") hides it (see 2026-07-20 history).
-function revertDetail(e: any): string | undefined {
-  for (let c = e; c; c = c.cause) {
-    if (typeof c.reason === "string") return c.reason;
-    if (c.data?.errorName) return c.data.errorName;
-  }
-  return e?.metaMessages?.filter(Boolean).slice(0, 3).join(" | ");
-}
-
 // Place an order on the book (market/IOC or limit). Fills are instant in
 // the DB; matched pairs settle on-chain asynchronously (poll /jobs/:id).
 app.post("/orders", async (req, reply) => {
@@ -413,10 +482,23 @@ app.delete("/orders/:id", async (req, reply) => {
 });
 
 // The caller's open (resting) orders, optionally for one market. By demo
-// index (`?accountIndex=`) or, for an external wallet, by maker (`?address=`).
-// Reads only — an order book's resting orders are not a secret.
+// index (`?accountIndex=`), for an external wallet by maker (`?address=`, the
+// trading account), or by owner (`?owner=`, the EOA behind every account it
+// trades from: itself, its Safe, its smart account). Rows carry `exchange`,
+// `signatureType`, `owner`, `cancelReason` and `parked` (signed for the
+// exchange that isn't active). Reads only — resting orders are not a secret.
 app.get("/orders", async (req, reply) => {
-  const { accountIndex, address, slug } = req.query as { accountIndex?: string; address?: string; slug?: string };
+  const { accountIndex, address, owner, slug } = req.query as {
+    accountIndex?: string;
+    address?: string;
+    owner?: string;
+    slug?: string;
+  };
+  if (owner !== undefined) {
+    if (address !== undefined) return reply.status(400).send({ error: "send address or owner, not both" });
+    if (!isAddress(owner, { strict: false })) return reply.status(400).send({ error: "owner is not a valid 0x address" });
+    return { orders: await openOrdersByOwner(getAddress(owner.toLowerCase()), slug) };
+  }
   if (address !== undefined) {
     if (!isAddress(address)) return reply.status(400).send({ error: "address is not a valid 0x address" });
     return { orders: await openOrdersByAddress(getAddress(address), slug) };
@@ -645,6 +727,17 @@ app.get("/wallet/:index/redeems", async (req, reply) => {
   return { redeems: await pendingRedeems(index) };
 });
 
+// A trading account's in-flight relayed redeems (RELAY jobs, smart wallets),
+// by address — the external-wallet form of /wallet/:index/redeems, so the
+// portfolio can re-attach its status chips after a revisit.
+app.get("/redeems/pending", async (req, reply) => {
+  const { address } = req.query as { address?: string };
+  if (!address || !isAddress(address, { strict: false })) {
+    return reply.status(400).send({ error: "address is not a valid 0x address" });
+  }
+  return { redeems: await pendingRedeemsByAddress(address) };
+});
+
 // Demo wallet: trade + redemption history (newest first), with realized P&L on redeems.
 app.get("/wallet/:index/history", async (req, reply) => {
   const raw = (req.params as { index: string }).index;
@@ -666,6 +759,11 @@ app.get("/jobs/:id", async (req, reply) => {
   if (!job) return reply.status(404).send({ error: "job not found" });
   return job;
 });
+
+// ── Relayer (smart wallets, spec T10, §2.6) ─────────────────────────────────
+// GET /relayer/status, plus each kind's routes (7702, Safe, 4337). Every
+// relay route answers {jobId} (poll /jobs/:id) or 400/429/503.
+registerRelayerRoutes(app);
 
 // Demo faucet: mint test jUSD to a demo wallet.
 app.post("/faucet", async (req, reply) => {

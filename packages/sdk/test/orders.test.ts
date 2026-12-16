@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { privateKeyToAccount } from "viem/accounts";
-import { hashTypedData, recoverTypedDataAddress } from "viem";
+import { hashTypedData, recoverAddress, recoverTypedDataAddress } from "viem";
 
 import {
   hashOrder,
@@ -178,5 +178,60 @@ describe("recoverOrderSigner", () => {
 
   it("rejects an unsigned order rather than recovering nonsense", async () => {
     await expect(recoverOrderSigner({ ...ORDER, signature: "0x" }, domain)).rejects.toThrow(/no signature/);
+  });
+});
+
+// Smart-wallet signature types. The Order typehash is unchanged (signatureType
+// is still a uint8), so the same ORDER_TYPES serve every type; only who signs
+// and what the exchange checks differ.
+describe("type 2 (Safe) and type 3 (ERC-1271) round trips", () => {
+  // Throwaway in-memory owner key, never used on a chain.
+  const owner = privateKeyToAccount("0x5555555555555555555555555555555555555555555555555555555555555555");
+  const SAFE = "0x5afe000000000000000000000000000000000002" as const;
+  const ACCOUNT = "0xaa00000000000000000000000000000000000003" as const;
+  // Exchange B (the ERC-1271 exchange) only differs in verifyingContract.
+  const domainB: OrderDomain = { chainId: 11155111, verifyingContract: "0xb000000000000000000000000000000000000004" };
+
+  it("POLY_1271 is 3", () => {
+    expect(SignatureType.POLY_1271).toBe(3);
+    expect(SignatureType.POLY_GNOSIS_SAFE).toBe(2);
+  });
+
+  it("type 2: maker = Safe, signer = owner; the signature recovers to the owner", async () => {
+    const order: Order = {
+      ...ORDER,
+      maker: SAFE,
+      signer: owner.address,
+      signatureType: SignatureType.POLY_GNOSIS_SAFE,
+    };
+    const signed = await signOrder(order, domainB, owner);
+    expect(hashTypedData(orderTypedData(signed, domainB))).toBe(hashOrder(signed, domainB));
+    const recovered = await recoverOrderSigner(signed, domainB);
+    expect(recovered).toBe(owner.address);
+    expect(recovered.toLowerCase()).not.toBe(SAFE.toLowerCase());
+    // The signed terms include the type: relabelling it breaks recovery.
+    const relabelled = { ...signed, signatureType: SignatureType.EOA };
+    expect(await recoverOrderSigner(relabelled, domainB)).not.toBe(owner.address);
+  });
+
+  it("type 3: maker = signer = the account; the owner signs the raw order digest", async () => {
+    const order: Order = {
+      ...ORDER,
+      maker: ACCOUNT,
+      signer: ACCOUNT,
+      signatureType: SignatureType.POLY_1271,
+    };
+    const signed = await signOrder(order, domainB, owner);
+    const digest = hashOrder(signed, domainB);
+    expect(hashTypedData(orderTypedData(signed, domainB))).toBe(digest);
+    // What HybridDeleGator.isValidSignature(digest, sig) checks: ECDSA of the
+    // owner over the unwrapped EIP-712 digest.
+    expect(await recoverAddress({ hash: digest, signature: signed.signature })).toBe(owner.address);
+    expect(await recoverOrderSigner(signed, domainB)).toBe(owner.address);
+    // Signature type 3 is part of the digest.
+    expect(hashOrder({ ...signed, signatureType: SignatureType.EOA }, domainB)).not.toBe(digest);
+    // An order signed for exchange B does not verify on exchange A.
+    const domainA: OrderDomain = { ...domainB, verifyingContract: EXCHANGE_ADDRESS };
+    expect(await recoverOrderSigner(signed, domainA)).not.toBe(owner.address);
   });
 });

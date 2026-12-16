@@ -8,6 +8,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import {
+  COINBASE_RDNS,
   ensureChain,
   JAYVERSE_RDNS,
   METAMASK_RDNS,
@@ -206,8 +207,9 @@ test("(j) Jayverse Wallet's {message}-only error is rethrown as is, never an add
   });
   await assert.rejects(ensureChain(w.provider, JAYVERSE_RDNS, DEVNET), (e) => e === original);
   assert.ok(!w.methods().includes("wallet_addEthereumChain"));
-  // Even a real 4902 from a non-MetaMask wallet is not answered with an add
-  // (brief §3 step 5: the add is MetaMask only).
+  // Even a real 4902 from a wallet without `addsChain` is not answered with an
+  // add (brief §3 step 5: the add was MetaMask only; Coinbase Wallet joined it
+  // 2026-12-07, see (m)).
   const w2 = mockWallet(11155111, {
     wallet_switchEthereumChain: () => {
       throw rpcError(4902);
@@ -251,6 +253,26 @@ test("(l) a non-4001 failure of the add is rethrown unchanged", async () => {
     },
   });
   await assert.rejects(ensureChain(w.provider, METAMASK_RDNS, DEVNET), (e) => e === bad);
+});
+
+test("(m) Coinbase Wallet 4902: added like MetaMask, then switched", async () => {
+  let switches = 0;
+  const w = mockWallet(11155111, {
+    wallet_switchEthereumChain: (p, wallet) => {
+      if (switches++ === 0) throw rpcError(4902, "Unrecognized chain ID");
+      return switchesTo(p, wallet);
+    },
+    wallet_addEthereumChain: () => null,
+  });
+  assert.equal(await ensureChain(w.provider, COINBASE_RDNS, DEVNET), 313370);
+  assert.deepEqual(w.methods(), [
+    "eth_chainId",
+    "wallet_switchEthereumChain",
+    "wallet_addEthereumChain",
+    "eth_chainId",
+    "wallet_switchEthereumChain",
+    "eth_chainId",
+  ]);
 });
 
 test("Sepolia's hex id is what the switch asks for", async () => {

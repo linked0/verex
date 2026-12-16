@@ -3,28 +3,64 @@
 // Every endpoint answers from the DB immediately; on-chain work (settling
 // matched orders, reporting payouts, redeeming, batch market creation) is
 // queued as a ChainJob row and executed here. Execution is STRICTLY SERIAL
-// on purpose: all txs are sent by the operator or a server-held demo key,
-// so a single lane doubles as nonce management — no races, no gap stalls.
-// Throughput is bounded by the chain anyway.
+// within a lane on purpose: every tx in a lane is sent by the same key (or a
+// server-held demo key), so a single lane doubles as nonce management — no
+// races, no gap stalls. Throughput is bounded by the chain anyway.
+//
+// Lanes (smart wallets, spec §2.6 and §8 item 4): the "operator" lane runs
+// SETTLE_MATCH, RESOLVE, REDEEM and CREATE_GROUP as before; the "relayer" lane
+// runs RELAY jobs, sent by the relayer's own key, so a slow relay never holds
+// up settlement and the two keys never share a nonce sequence. Each lane is
+// its own serial loop with its own `draining` flag and its own stuck-job
+// recovery, and claims only the job types registered to it. A lane exists
+// once a handler is registered to it — so the relayer lane appears in the
+// same save that registers RELAY — and a job type nobody registered is never
+// claimed (it waits, rather than being failed as "no handler" by a process
+// that predates its handler).
 //
 // Jobs are claimed atomically (updateMany PENDING→RUNNING guarded on the
 // count), so even a second accidental process can't double-execute — the
 // flaw we found in the reference project's queue.
 
-import type { ChainJob, ChainJobType } from "@prisma/client";
+import type { ChainJob, ChainJobType, Prisma } from "@prisma/client";
 import { prisma } from "./db";
 
+export type WorkerLane = "operator" | "relayer";
+
 export interface JobHandler {
-  run: (job: ChainJob) => Promise<unknown>; // resolved value stored in result.ok
-  /// Called once when the job fails terminally (attempts exhausted) —
-  /// compensate here (reverse DB fills, flip statuses). Must not throw.
-  onFailed?: (job: ChainJob, error: string) => Promise<void>;
+  /// The resolved value is stored as the job's result. A handler may also
+  /// write `result` itself while it runs (progress, a broadcast tx hash); the
+  /// worker keeps that on a retry or a failure, and on success when `run`
+  /// resolves to undefined.
+  run: (job: ChainJob) => Promise<unknown>;
+  /// Called once when the job fails terminally (attempts exhausted, or an
+  /// error with `retryable === false`) — compensate here (reverse DB fills,
+  /// flip statuses). `cause` is the thrown error itself. Must not throw.
+  onFailed?: (job: ChainJob, error: string, cause?: unknown) => Promise<void>;
 }
 
-const handlers = new Map<ChainJobType, JobHandler>();
+interface Registration {
+  handler: JobHandler;
+  lane: WorkerLane;
+}
 
-export function registerHandler(type: ChainJobType, handler: JobHandler) {
-  handlers.set(type, handler);
+const handlers = new Map<ChainJobType, Registration>();
+/// Per-lane serial-loop state. A lane is created by its first registration.
+const lanes = new Map<WorkerLane, { draining: boolean }>();
+
+export function registerHandler(
+  type: ChainJobType,
+  handler: JobHandler,
+  opts: { lane?: WorkerLane } = {},
+) {
+  const lane = opts.lane ?? "operator";
+  handlers.set(type, { handler, lane });
+  if (!lanes.has(lane)) lanes.set(lane, { draining: false });
+}
+
+/// The job types a lane claims: exactly those registered to it.
+function laneTypes(lane: WorkerLane): ChainJobType[] {
+  return [...handlers].filter(([, r]) => r.lane === lane).map(([type]) => type);
 }
 
 /// Enqueue + wake the worker. Returns the job id (hand it to the client for
@@ -42,13 +78,12 @@ const STUCK_RUNNING_MS = 2 * 60_000; // crash recovery: RUNNING older than this 
 const BACKOFF_BASE_S = 5; // 5s → 25s → 125s
 
 let timer: NodeJS.Timeout | null = null;
-let draining = false;
 
 export function startWorker() {
   if (timer) return;
-  timer = setInterval(() => void drain(), TICK_MS);
+  timer = setInterval(() => wake(), TICK_MS);
   timer.unref?.(); // don't hold the process open on shutdown
-  void drain();
+  wake();
 }
 
 export function stopWorker() {
@@ -57,69 +92,102 @@ export function stopWorker() {
 }
 
 /// Immediate processing (called after enqueue) — the interval is a fallback.
+/// Wakes every lane; a lane with nothing due returns at once.
 export function wake() {
-  void drain();
+  for (const lane of lanes.keys()) void drain(lane);
 }
 
-async function drain() {
-  if (draining) return; // single lane
-  draining = true;
+async function drain(lane: WorkerLane) {
+  const state = lanes.get(lane);
+  if (!state || state.draining) return; // one loop per lane
+  state.draining = true;
   try {
-    await recoverStuck();
-    // Keep pulling until the due queue is empty.
+    const types = laneTypes(lane);
+    if (types.length === 0) return;
+    await recoverStuck(types);
+    // Keep pulling until this lane's due queue is empty.
     for (;;) {
-      const job = await claimNext();
+      const job = await claimNext(types);
       if (!job) break;
       await runJob(job);
     }
   } catch (e) {
-    console.error("worker drain error:", e);
+    console.error(`worker drain error (${lane} lane):`, e);
   } finally {
-    draining = false;
+    state.draining = false;
   }
 }
 
-async function recoverStuck() {
+async function recoverStuck(types: ChainJobType[]) {
   await prisma.chainJob.updateMany({
-    where: { status: "RUNNING", claimedAt: { lt: new Date(Date.now() - STUCK_RUNNING_MS) } },
+    where: {
+      type: { in: types },
+      status: "RUNNING",
+      claimedAt: { lt: new Date(Date.now() - STUCK_RUNNING_MS) },
+    },
     data: { status: "PENDING", claimedAt: null },
   });
 }
 
-async function claimNext(): Promise<ChainJob | null> {
-  const candidate = await prisma.chainJob.findFirst({
-    where: { status: "PENDING", runAfter: { lte: new Date() } },
-    orderBy: { createdAt: "asc" },
-  });
-  if (!candidate) return null;
-  // Atomic claim: only one caller can flip PENDING→RUNNING.
-  const claimed = await prisma.chainJob.updateMany({
-    where: { id: candidate.id, status: "PENDING" },
-    data: { status: "RUNNING", claimedAt: new Date() },
-  });
-  if (claimed.count !== 1) return claimNext(); // lost the race — try the next one
-  return prisma.chainJob.findUnique({ where: { id: candidate.id } });
+async function claimNext(types: ChainJobType[]): Promise<ChainJob | null> {
+  for (;;) {
+    const candidate = await prisma.chainJob.findFirst({
+      where: { type: { in: types }, status: "PENDING", runAfter: { lte: new Date() } },
+      orderBy: { createdAt: "asc" },
+    });
+    if (!candidate) return null;
+    // Atomic claim: only one caller can flip PENDING→RUNNING.
+    const claimed = await prisma.chainJob.updateMany({
+      where: { id: candidate.id, type: { in: types }, status: "PENDING" },
+      data: { status: "RUNNING", claimedAt: new Date() },
+    });
+    if (claimed.count === 1) return prisma.chainJob.findUnique({ where: { id: candidate.id } });
+    // Lost the race — try the next one.
+  }
+}
+
+function isRecord(v: unknown): v is Record<string, unknown> {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+/// The result as the handler left it in the row (it may have written one
+/// while running), re-read after `run` so a mid-run write is not lost.
+async function storedResult(jobId: string): Promise<Record<string, unknown>> {
+  const row = await prisma.chainJob.findUnique({ where: { id: jobId }, select: { result: true } });
+  return isRecord(row?.result) ? row!.result : {};
 }
 
 async function runJob(job: ChainJob) {
-  const handler = handlers.get(job.type);
-  if (!handler) {
+  const registration = handlers.get(job.type);
+  if (!registration) {
+    // Unreachable through claimNext (it only claims registered types); kept
+    // so a direct caller can't run an unhandled job silently.
     await prisma.chainJob.update({
       where: { id: job.id },
       data: { status: "FAILED", result: { error: `no handler for ${job.type}` } },
     });
     return;
   }
+  const { handler } = registration;
   try {
     const value = await handler.run(job);
+    let result: unknown = value;
+    if (result === undefined) {
+      const kept = await storedResult(job.id);
+      result = Object.keys(kept).length > 0 ? kept : { ok: true };
+    }
     await prisma.chainJob.update({
       where: { id: job.id },
-      data: { status: "CONFIRMED", result: (value ?? { ok: true }) as object },
+      data: { status: "CONFIRMED", result: result as Prisma.InputJsonValue },
     });
   } catch (e: any) {
     const error = e?.shortMessage ?? e?.message ?? String(e);
     const attempts = job.attempts + 1;
-    if (attempts < job.maxAttempts) {
+    const kept = await storedResult(job.id).catch(() => ({}));
+    // `retryable === false` (e.g. a fault SETTLE_MATCH pinned on the taker, a
+    // relay request the policy refuses): retrying cannot change the answer.
+    const retryable = e?.retryable !== false;
+    if (retryable && attempts < job.maxAttempts) {
       const delayS = BACKOFF_BASE_S ** attempts; // 5, 25, 125
       await prisma.chainJob.update({
         where: { id: job.id },
@@ -127,18 +195,20 @@ async function runJob(job: ChainJob) {
           status: "PENDING",
           attempts,
           runAfter: new Date(Date.now() + delayS * 1_000),
-          result: { lastError: error },
+          result: { ...kept, lastError: error } as Prisma.InputJsonValue,
         },
       });
       console.warn(`job ${job.id} (${job.type}) attempt ${attempts} failed, retrying in ${delayS}s: ${error}`);
     } else {
       await prisma.chainJob.update({
         where: { id: job.id },
-        data: { status: "FAILED", attempts, result: { error } },
+        data: { status: "FAILED", attempts, result: { ...kept, error } as Prisma.InputJsonValue },
       });
-      console.error(`job ${job.id} (${job.type}) failed terminally: ${error}`);
+      console.error(
+        `job ${job.id} (${job.type}) failed ${retryable ? "terminally" : "without retry (not retryable)"}: ${error}`,
+      );
       try {
-        await handler.onFailed?.(job, error);
+        await handler.onFailed?.(job, error, e);
       } catch (compErr) {
         console.error(`job ${job.id} compensation failed:`, compErr);
       }

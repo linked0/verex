@@ -7,25 +7,55 @@
 // crossing checks pass and chain movements mirror the DB to within 1e-6
 // dust. Resting limit orders are signed at placement (they act as makers
 // later); IOC/market taker orders never rest and are signed at settlement.
+//
+// Smart wallets (dec-02-smart-wallets-spec.md, WP9a): client orders may be
+// signature type 0 (plain or 7702 EOA), 2 (Safe) or 3 (ERC-4337 account, on
+// the ERC-1271 exchange); order-verify.ts checks the signer. Every row records
+// its signer, owner (the controlling EOA), signature type and exchange.
+// Matching and the book see only the active exchange's orders (spec T3: the
+// other exchange's orders are "parked", never cancelled). Self-match
+// exclusion keys on the owner. Settlement runs each fill on the exchange the
+// pair was matched on, and a fill that reverts is pinned on the maker or the
+// taker (settle-fault.ts) instead of failing the whole job.
 
 import { randomBytes } from "node:crypto";
-import { parseUnits, formatUnits, getAddress } from "viem";
+import { encodeFunctionData, parseUnits, formatUnits, getAddress, isAddress } from "viem";
 import type { Prisma } from "@prisma/client";
 import {
+  CTFExchangeAbi,
+  ExchangeRevertError,
+  addressKey,
+  checksumAddress,
   hashOrder,
+  isSameAddress,
   limitAmountsE6,
-  recoverOrderSigner,
   signOrder,
   Side,
   SignatureType,
   type Address,
+  type Hex,
   type Order as SignedOrder,
   type OrderDomain,
 } from "@verex/sdk";
 import { prisma } from "./db";
-import { loadChain, account, makeWalletClient } from "./chain";
+import { loadChain, account, makeWalletClient, type ChainCtx } from "./chain";
 import { parseSignedCancel, verifySignedCancel, type SignedCancelBody } from "./cancel-auth";
-import { cancelIfOpen, reopenOrCancelMaker, type CancelOutcome } from "./order-cancel";
+import { cancelForFault, cancelIfOpen, reopenOrCancelMaker, type CancelOutcome } from "./order-cancel";
+import { chainOrderReader, probeErc1155Receiver, verifyOrderSignature, type VerifiedSigner } from "./order-verify";
+import {
+  NonRetryableSettleError,
+  classifyFillFailure,
+  isOrderOwnRevert,
+  onFailedFillAction,
+  presignTransaction,
+  readPriorFillTx,
+  remainderCrossesBook,
+  settleFillTx,
+  takerStatusAfterGiveBack,
+  type FillFailureFacts,
+  type PreparedFillTx,
+} from "./settle-fault";
+import { revertDetail } from "./revert";
 import { enqueueJob, registerHandler } from "./worker";
 
 export const ORDER_PRICE_MIN = 0.01;
@@ -52,6 +82,10 @@ export interface PlaceOrderRequest {
   /// client to sign worst-case terms, and choosing that bound is the client's
   /// slippage policy, not the server's.
   signedOrder?: SignedOrder;
+  /// With a type-3 `signedOrder`: the EOA that controls the smart account
+  /// (signer = maker = the account there). Optional for types 0 and 2, where
+  /// the order implies it; when sent it must match.
+  owner?: string;
   type: "market" | "limit";
   /// market BUY: jUSD budget. market SELL: tokens. limit: tokens.
   amount: number;
@@ -165,6 +199,19 @@ function deserializeOrder(json: unknown): SignedOrder {
   };
 }
 
+/// A client order with its addresses checksummed, so the stored JSON (and the
+/// matchOrders calldata built from it) never carries a spelling viem refuses;
+/// the signature covers the values, not the letter case (§8 item 19).
+function checksumOrderAddresses(o: SignedOrder): SignedOrder {
+  for (const field of ["maker", "signer", "taker"] as const) {
+    const v: unknown = o[field];
+    if (typeof v !== "string" || !isAddress(v, { strict: false })) {
+      throw httpError(`signedOrder ${field} is not a valid address`, 400);
+    }
+  }
+  return { ...o, maker: checksumAddress(o.maker), signer: checksumAddress(o.signer), taker: checksumAddress(o.taker) };
+}
+
 /// Build + sign an EIP-712 order for `index`'s wallet. `tokens`/`jusd` are
 /// E6 fixed-point. Local crypto only — no RPC.
 async function buildSignedOrder(args: {
@@ -207,20 +254,21 @@ async function buildSignedOrder(args: {
 /// request describes: the Exchange re-verifies the signature at match time, but
 /// nothing on-chain would notice a book row that quietly disagreed with the
 /// order backing it.
+///
+/// The signer checks (by signature type, then the exchange's own nonce and
+/// `validateOrder`) are order-verify.ts's; this function adds the terms.
 async function verifyExternalOrder(args: {
   order: SignedOrder;
   tokenId: bigint;
   side: "BUY" | "SELL";
   sizeE6: bigint;
   price: number;
-  chainId: number;
-  exchangeAddr: Address;
-}): Promise<void> {
+  chain: ChainCtx;
+  owner?: unknown;
+}): Promise<VerifiedSigner> {
   const o = args.order;
   const bad = (why: string) => httpError(`signedOrder ${why}`, 400);
 
-  if (o.signatureType !== SignatureType.EOA) throw bad("must use signatureType EOA");
-  if (o.maker.toLowerCase() !== o.signer.toLowerCase()) throw bad("maker and signer must match for an EOA order");
   if (o.taker !== "0x0000000000000000000000000000000000000000") throw bad("must not name a taker");
   if (o.tokenId !== args.tokenId) throw bad("tokenId does not match the requested outcome");
   if (o.side !== (args.side === "BUY" ? Side.BUY : Side.SELL)) throw bad("side does not match the request");
@@ -237,13 +285,15 @@ async function verifyExternalOrder(args: {
     );
   }
 
-  const recovered = await recoverOrderSigner(o, {
-    chainId: args.chainId,
-    verifyingContract: args.exchangeAddr,
+  // Signed for the active exchange: a client builds the domain from
+  // /config.exchange, which is always the active one.
+  return verifyOrderSignature(o, {
+    exchange: args.chain.exchangeAddr,
+    chainId: args.chain.chainId,
+    activeExchangeKind: args.chain.activeExchangeKind,
+    owner: args.owner,
+    reader: chainOrderReader(args.chain),
   });
-  if (recovered.toLowerCase() !== o.signer.toLowerCase()) {
-    throw bad(`signature recovers to ${recovered}, not ${o.signer}`);
-  }
 }
 
 /// V-B: the funds check for a maker verex holds no key for. `ensureFunds`
@@ -362,7 +412,7 @@ export async function placeOrder(req: PlaceOrderRequest): Promise<PlaceOrderResu
   // Over HTTP the order arrives as JSON, so every uint256 is a string. Parse
   // it back through the same reader the stored form uses — one place that
   // knows the wire shape, not two.
-  const clientOrder = external ? deserializeOrder(req.signedOrder) : null;
+  const clientOrder = external ? checksumOrderAddresses(deserializeOrder(req.signedOrder)) : null;
   const accountIndex = external ? null : req.accountIndex!;
   const isMM = accountIndex === 0;
   if (!external && !isMM && (accountIndex! < 1 || accountIndex! > 9)) {
@@ -407,15 +457,16 @@ export async function placeOrder(req: PlaceOrderRequest): Promise<PlaceOrderResu
   // its buffer + inventory) — skipping the per-order chain reads keeps a
   // 20-order re-quote cheap.
   let faucetMinted = false;
+  let verified: VerifiedSigner | null = null;
   if (external) {
-    await verifyExternalOrder({
+    verified = await verifyExternalOrder({
       order: clientOrder!,
       tokenId,
       side: req.side,
       sizeE6,
       price: limitPrice!,
-      chainId: chain.chainId,
-      exchangeAddr: chain.exchangeAddr,
+      chain,
+      owner: req.owner,
     });
     await checkExternalFunds({
       user,
@@ -439,6 +490,13 @@ export async function placeOrder(req: PlaceOrderRequest): Promise<PlaceOrderResu
   // so a funded wallet's money is on-chain and `checkExternalFunds` above
   // already saw it — there is one balance to run out of (jay, 2026-09-15).
 
+  // Who controls this order (spec T6): the verified owner of a client order,
+  // or the demo wallet itself. Self-match exclusion keys on it, so one
+  // person's EOA, Safe and smart account never fill against each other.
+  const takerOwner: Address = verified?.owner ?? user;
+  // Every new order is signed for, and recorded against, the active exchange.
+  const exchangeAddr = checksumAddress(chain.exchangeAddr);
+
   // ── Match + persist, all inside one row-locked transaction ─────────────
   const result = await prisma.$transaction(async (tx) => {
     // Serialize matching per market.
@@ -447,12 +505,17 @@ export async function placeOrder(req: PlaceOrderRequest): Promise<PlaceOrderResu
     const opposite = req.side === "BUY" ? "SELL" : "BUY";
     // Price bound for crossing: limit price, or best-opposite ± slippage cap
     // for market orders (resolved after we see the book).
+    // Only the active exchange's orders cross (the other's are parked; a
+    // null exchange is a row from before the column, which is A's). Addresses
+    // compare lowercased (§8 item 19).
     const lockedIds = (await tx.$queryRaw`
       SELECT id FROM "Order"
       WHERE "outcomeId" = ${outcome.id}
         AND side = ${opposite}::"OrderSide"
         AND status IN ('OPEN', 'PARTIALLY_FILLED')
-        AND maker <> ${user}
+        AND lower("maker") <> ${addressKey(user)}
+        AND lower(COALESCE("owner", "maker")) <> ${addressKey(takerOwner)}
+        AND lower(COALESCE("exchange", ${chain.legacyExchangeAddr})) = ${addressKey(exchangeAddr)}
       FOR UPDATE
     `) as { id: string }[];
     const makers = lockedIds.length
@@ -561,10 +624,10 @@ export async function placeOrder(req: PlaceOrderRequest): Promise<PlaceOrderResu
             tokensE6: sizeE6,
             jusdE6: limitAmountsE6(req.side, sizeE6, limitPrice!).jusdE6,
             chainId: chain.chainId,
-            exchangeAddr: chain.exchangeAddr,
+            exchangeAddr,
           });
       signedJson = serializeOrder(signed);
-      orderHash = hashOrder(signed, { chainId: chain.chainId, verifyingContract: chain.exchangeAddr });
+      orderHash = hashOrder(signed, { chainId: chain.chainId, verifyingContract: exchangeAddr });
     }
 
     const takerOrder = await tx.order.create({
@@ -581,6 +644,12 @@ export async function placeOrder(req: PlaceOrderRequest): Promise<PlaceOrderResu
         isMM,
         signedOrder: signedJson,
         orderHash,
+        // Smart-wallet columns (checksummed, §8 item 19). A demo order is
+        // type 0 with owner = signer = maker.
+        signer: verified?.signer ?? user,
+        owner: takerOwner,
+        signatureType: verified?.signatureType ?? SignatureType.EOA,
+        exchange: exchangeAddr,
       },
     });
 
@@ -685,6 +754,9 @@ export async function placeOrder(req: PlaceOrderRequest): Promise<PlaceOrderResu
       takerSide: req.side,
       tokenId: outcome.tokenId,
       marketId: market.id,
+      // The exchange this pair was matched on; settlement signs the demo
+      // taker leg for it and calls its matchOrders (§8 item 3).
+      exchange: exchangeAddr,
       fills: result.fills.map((f, i) => ({
         makerOrderId: f.makerOrderId,
         tokensE6: f.tokensE6.toString(),
@@ -731,13 +803,16 @@ export async function cancelOpenOrder(orderId: string, accountIndex: number): Pr
   const user = account(accountIndex).address as Address;
   const order = await prisma.order.findUnique({ where: { id: orderId } });
   if (!order) throw httpError("order not found", 404);
-  if (order.maker !== user) throw httpError("not your order", 403);
+  if (!isSameAddress(order.maker, user)) throw httpError("not your order", 403);
   return cancelIfOpen(prisma, order.id);
 }
 
-/// The same lazy cancel for a maker verex holds no key for: the caller proves
-/// it is the maker with a CancelOrder signature instead of an index (rules and
-/// status codes in cancel-auth.ts).
+/// The same lazy cancel for an order verex holds no key for: the caller proves
+/// it is the order's owner with a CancelOrder signature instead of an index
+/// (rules and status codes in cancel-auth.ts). The owner is the EOA behind the
+/// order (a Safe's or a smart account's owner, or the maker itself), and the
+/// signature's domain is the order's own exchange, so a parked order can be
+/// cancelled too. Verified offline (§8 item 18).
 export async function cancelOpenOrderSigned(
   orderId: string,
   body: SignedCancelBody,
@@ -749,9 +824,13 @@ export async function cancelOpenOrderSigned(
   if (!order) throw httpError("order not found", 404);
   await verifySignedCancel({
     orderId,
-    maker: order.maker,
+    // Rows from before the owner column carry the maker, which owned them.
+    owner: order.owner ?? order.maker,
     cancel,
-    domain: { chainId: chain.chainId, verifyingContract: chain.exchangeAddr },
+    domain: {
+      chainId: chain.chainId,
+      verifyingContract: checksumAddress(order.exchange ?? chain.legacyExchangeAddr),
+    },
   });
   return cancelIfOpen(prisma, order.id);
 }
@@ -771,7 +850,26 @@ export interface BookSnapshot {
   mid: number | null;
 }
 
-/// Aggregated depth for one outcome (top `depth` levels per side).
+/// Prisma filter for "this order belongs to exchange `active`". A null
+/// `exchange` is a row written before the column existed: exchange A's.
+function exchangeWhere(active: Address, legacy: Address): Prisma.OrderWhereInput {
+  const onActive: Prisma.OrderWhereInput = { exchange: { equals: active, mode: "insensitive" } };
+  return isSameAddress(active, legacy) ? { OR: [{ exchange: null }, onActive] } : onActive;
+}
+
+/// The chain ctx for read paths, or null when there is none (an un-seeded,
+/// browse-only DB): reads then skip the exchange filter rather than fail.
+async function chainForReads(): Promise<ChainCtx | null> {
+  try {
+    return await loadChain();
+  } catch {
+    return null;
+  }
+}
+
+/// Aggregated depth for one outcome (top `depth` levels per side). Only the
+/// active exchange's orders: parked ones can't be matched, so they are not
+/// liquidity.
 export async function getBook(slug: string, outcomeLabel: string, depth = 10): Promise<BookSnapshot> {
   const market = await prisma.market.findUnique({
     where: { slug },
@@ -781,8 +879,13 @@ export async function getBook(slug: string, outcomeLabel: string, depth = 10): P
   const outcome = market.outcomes.find((o) => o.label === outcomeLabel);
   if (!outcome) throw httpError("outcome not found", 404);
 
+  const chain = await chainForReads();
   const open = await prisma.order.findMany({
-    where: { outcomeId: outcome.id, status: { in: ["OPEN", "PARTIALLY_FILLED"] } },
+    where: {
+      outcomeId: outcome.id,
+      status: { in: ["OPEN", "PARTIALLY_FILLED"] },
+      ...(chain ? exchangeWhere(chain.exchangeAddr, chain.legacyExchangeAddr) : {}),
+    },
     select: { side: true, price: true, size: true, sizeFilled: true, isMM: true },
   });
   const levels = (side: "BUY" | "SELL") => {
@@ -814,21 +917,59 @@ export async function openOrders(accountIndex: number, slug?: string) {
   return openOrdersByAddress(account(accountIndex).address as Address, slug);
 }
 
-/// Open orders by maker address — the form an external wallet uses. `user`
-/// must be checksummed: `maker` is stored that way (getAddress on placement).
+/// Open orders by maker address (the trading account: EOA, Safe or smart
+/// account) — the form an external wallet uses. Compared case-insensitively.
+/// Parked orders (signed for the exchange that is not active) are included
+/// with `parked: true`: they are still the trader's, and come back when the
+/// exchange flips back.
 export async function openOrdersByAddress(user: Address, slug?: string) {
-  return prisma.order.findMany({
-    where: {
-      maker: user,
-      status: { in: ["OPEN", "PARTIALLY_FILLED"] },
-      ...(slug ? { market: { slug } } : {}),
+  return openOrdersWhere({ maker: { equals: checksumAddress(user), mode: "insensitive" } }, slug);
+}
+
+/// Open orders by owner, the EOA behind them (`GET /orders?owner=`): every
+/// account one person trades from. Rows written before the owner column fall
+/// back to their maker, which owned them.
+export async function openOrdersByOwner(owner: Address, slug?: string) {
+  const key = checksumAddress(owner);
+  return openOrdersWhere(
+    {
+      OR: [
+        { owner: { equals: key, mode: "insensitive" } },
+        { owner: null, maker: { equals: key, mode: "insensitive" } },
+      ],
     },
-    orderBy: { createdAt: "desc" },
-    include: { market: { select: { slug: true, title: true } }, outcome: { select: { label: true } } },
-  });
+    slug,
+  );
+}
+
+async function openOrdersWhere(who: Prisma.OrderWhereInput, slug?: string) {
+  const [rows, chain] = await Promise.all([
+    prisma.order.findMany({
+      where: {
+        ...who,
+        status: { in: ["OPEN", "PARTIALLY_FILLED"] },
+        ...(slug ? { market: { slug } } : {}),
+      },
+      orderBy: { createdAt: "desc" },
+      include: { market: { select: { slug: true, title: true } }, outcome: { select: { label: true } } },
+    }),
+    chainForReads(),
+  ]);
+  return rows.map((r) => ({
+    ...r,
+    parked: chain ? !isSameAddress(r.exchange ?? chain.legacyExchangeAddr, chain.exchangeAddr) : false,
+  }));
 }
 
 // ── SETTLE_MATCH: on-chain settlement of matched pairs ────────────────────
+
+interface SettleFill {
+  makerOrderId: string;
+  tokensE6: string;
+  jusdE6: string;
+  makerFillE6: string;
+  tradeIds: string[];
+}
 
 interface SettlePayload {
   takerOrderId: string;
@@ -836,13 +977,247 @@ interface SettlePayload {
   takerSide: "BUY" | "SELL";
   tokenId: string;
   marketId: string;
-  fills: {
-    makerOrderId: string;
-    tokensE6: string;
-    jusdE6: string;
-    makerFillE6: string;
-    tradeIds: string[];
-  }[];
+  /// The exchange the pair was matched on (the active one at match time).
+  /// Absent in jobs queued before smart wallets: those fall back to the maker
+  /// row's exchange, then to A.
+  exchange?: string;
+  fills: SettleFill[];
+}
+
+/// Facts for settle-fault.ts after a fill reverted: is each order still valid
+/// on its exchange, can its BUY side receive the tokens, and do balance and
+/// approval cover this fill? Reads only. An RPC failure here propagates, so
+/// the job retries rather than blaming anyone.
+async function gatherFillFacts(args: {
+  chain: ChainCtx;
+  exchange: Address;
+  maker: SignedOrder;
+  /// In the maker order's makerAmount units.
+  makerFillE6: bigint;
+  taker: SignedOrder;
+  /// In the taker order's makerAmount units.
+  takerFillE6: bigint;
+}): Promise<FillFailureFacts> {
+  const { chain, exchange } = args;
+  const reader = chain.exchangeReader(exchange);
+
+  const validity = async (o: SignedOrder): Promise<{ ok: boolean; error?: string }> => {
+    try {
+      await reader.validateOrder(o);
+      return { ok: true };
+    } catch (e) {
+      if (!(e instanceof ExchangeRevertError)) throw e;
+      // An unregistered token or a paused exchange fails both orders alike;
+      // only the order's own signature/nonce/expiry/cancel count against it.
+      return { ok: !isOrderOwnRevert(e.errorName), error: e.errorName };
+    }
+  };
+  const receiveOk = async (o: SignedOrder): Promise<boolean> => {
+    if (o.side !== Side.BUY) return true; // the SELL side receives jUSD
+    const code = await chain.publicClient.getCode({ address: o.maker });
+    if (!code || code === "0x") return true; // an EOA has no hook to fail
+    return probeErc1155Receiver(chain.publicClient, o.maker, exchange, o.tokenId);
+  };
+  const fundsOk = async (o: SignedOrder, fillE6: bigint): Promise<boolean> => {
+    if (o.side === Side.BUY) {
+      const jusd = chain.jusdAs(0);
+      const [balance, allowance] = await Promise.all([jusd.balanceOf(o.maker), jusd.allowance(o.maker, exchange)]);
+      return balance >= fillE6 && allowance >= fillE6;
+    }
+    const [balance, approved] = await Promise.all([
+      chain.ctAs(0).balanceOf(o.maker, o.tokenId),
+      chain.publicClient.readContract({
+        address: chain.ctfAddr,
+        abi: isApprovedForAllAbi,
+        functionName: "isApprovedForAll",
+        args: [o.maker, exchange],
+      }),
+    ]);
+    return balance >= fillE6 && approved;
+  };
+
+  const [makerV, takerV, makerReceiveOk, takerReceiveOk, makerFundsOk, takerFundsOk] = await Promise.all([
+    validity(args.maker),
+    validity(args.taker),
+    receiveOk(args.maker),
+    receiveOk(args.taker),
+    fundsOk(args.maker, args.makerFillE6),
+    fundsOk(args.taker, args.takerFillE6),
+  ]);
+  return {
+    makerValid: makerV.ok,
+    takerValid: takerV.ok,
+    makerReceiveOk,
+    takerReceiveOk,
+    makerFundsOk,
+    takerFundsOk,
+    transient: false,
+    makerError: makerV.error,
+    takerError: takerV.error,
+  };
+}
+
+/// `takerFinal: true` — onFailed closes the taker afterwards. `false` — the
+/// taker is settled here, which needs exchange A's address for the crossing
+/// check (a null Order.exchange is A's).
+type GiveBackOpts =
+  | { makerFaultReason?: string; takerFinal: true }
+  | { makerFaultReason?: string; takerFinal: false; legacyExchange: string };
+
+/// Give one unsettled fill back in the DB: its trades FAILED, the maker's and
+/// the taker's `sizeFilled` reduced, the market volume rolled back. The maker
+/// is cancelled with a reason when the fill failed because of it, otherwise
+/// reopened (or cancelled, if its owner asked while the fill was pending). The
+/// taker is reopened or closed here only when `takerFinal` is false; on a
+/// terminal failure `onFailed` closes it afterwards. A taker whose remainder
+/// would now cross the book is cancelled with a reason instead of resting
+/// (settle-fault.ts takerStatusAfterGiveBack, remainderCrossesBook).
+///
+/// Atomic and idempotent: the PENDING → FAILED flip of the fill's trades is
+/// the guard, so a retry or a second caller gives nothing back twice. Locks
+/// the Market row first, then the two orders — placeOrder's order — so it
+/// can't deadlock against a placement.
+async function giveBackFill(p: SettlePayload, fill: SettleFill, opts: GiveBackOpts): Promise<boolean> {
+  const tokens = Number(formatUnits(BigInt(fill.tokensE6), 6));
+  const jusd = Number(formatUnits(BigInt(fill.jusdE6), 6));
+  return prisma.$transaction(
+    async (tx) => {
+      await tx.$queryRaw`SELECT id FROM "Market" WHERE id = ${p.marketId} FOR UPDATE`;
+      const flipped = await tx.trade.updateMany({
+        where: { id: { in: fill.tradeIds }, settlement: "PENDING" },
+        data: { settlement: "FAILED" },
+      });
+      if (flipped.count === 0) return false; // settled, or already given back
+      await tx.$queryRaw`
+        SELECT id FROM "Order" WHERE id IN (${fill.makerOrderId}, ${p.takerOrderId}) FOR UPDATE
+      `;
+
+      await tx.order.update({
+        where: { id: fill.makerOrderId },
+        data: { sizeFilled: { decrement: tokens } },
+      });
+      if (opts.makerFaultReason) {
+        await cancelForFault(tx, fill.makerOrderId, opts.makerFaultReason);
+      } else {
+        // Reopen the maker only if it is still live and its owner never asked
+        // to cancel. A cancel (the owner's own signed one, or a resolve/MM
+        // sweep) must stick, and so must one that arrived while this fill was
+        // pending (order-cancel.ts): the stored signature has no expiry, so a
+        // revived row would settle on-chain later.
+        const [reopen, cancelRequested] = reopenOrCancelMaker(tx, fill.makerOrderId);
+        await reopen;
+        await cancelRequested;
+      }
+
+      const taker = await tx.order.findUnique({
+        where: { id: p.takerOrderId },
+        select: { status: true, size: true, sizeFilled: true, signedOrder: true, cancelRequestedAt: true },
+      });
+      if (taker) {
+        const data: Prisma.OrderUpdateInput = { sizeFilled: { decrement: tokens } };
+        if (!opts.takerFinal) {
+          // Still under the Market lock taken above, so no placement can
+          // change this market's book before the commit.
+          const crossesBook = await remainderCrossesBook(tx, p.takerOrderId, opts.legacyExchange);
+          const next = takerStatusAfterGiveBack({
+            status: taker.status,
+            size: taker.size,
+            sizeFilled: Number((Number(taker.sizeFilled) - tokens).toFixed(6)),
+            hasSignedOrder: taker.signedOrder !== null,
+            cancelRequested: taker.cancelRequestedAt !== null,
+            crossesBook,
+          });
+          if (next && next.status !== taker.status) data.status = next.status;
+          if (next?.cancelReason) data.cancelReason = next.cancelReason;
+        }
+        await tx.order.update({ where: { id: p.takerOrderId }, data });
+      }
+
+      await tx.market.update({
+        where: { id: p.marketId },
+        data: { volume: { decrement: jusd } },
+      });
+      return true;
+    },
+    // Like cancelIfOpen: it may wait behind a placement holding the Market lock.
+    { timeout: 10_000 },
+  );
+}
+
+function isRecord(v: unknown): v is Record<string, unknown> {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+/// `job.result.sentFills`: makerOrderId → the matchOrders hash an attempt of
+/// this SETTLE_MATCH job broadcast for that fill. The worker keeps a result
+/// the handler wrote across retries and failures (worker.ts).
+function sentFills(result: unknown): Record<string, unknown> {
+  const s = isRecord(result) ? result.sentFills : undefined;
+  return isRecord(s) ? s : {};
+}
+
+/// Store a fill's broadcast hash in the job's result (null forgets it),
+/// keeping everything else there. Only this job's run writes its result while
+/// it is RUNNING (one serial lane), so a read-then-write is enough.
+async function storeSentFill(jobId: string, makerOrderId: string, txHash: Hex | null): Promise<void> {
+  const row = await prisma.chainJob.findUnique({ where: { id: jobId }, select: { result: true } });
+  const kept = isRecord(row?.result) ? row!.result : {};
+  const fills = { ...sentFills(kept) };
+  if (txHash === null) delete fills[makerOrderId];
+  else fills[makerOrderId] = txHash;
+  await prisma.chainJob.update({
+    where: { id: jobId },
+    data: { result: { ...kept, sentFills: fills } as Prisma.InputJsonValue },
+  });
+}
+
+/// `matchOrders` on `exchange` (A or B, already resolved) from the operator,
+/// the same wallet client and signer `exchangeFor` binds (and that
+/// writeContract used here before Wave 3F): simulate, then sign locally,
+/// *without* broadcasting. The hash, keccak256 of the signed bytes, is known
+/// before anything is sent, so settleFillTx stores it first and only then
+/// calls `broadcast()`; the SDK's matchOrders only returns the hash after its
+/// receipt wait. A simulation revert throws viem's
+/// ContractFunctionExecutionError (isRevertError reads it as a revert).
+async function prepareMatchOrders(
+  chain: ChainCtx,
+  exchange: Address,
+  taker: SignedOrder,
+  maker: SignedOrder,
+  takerFillE6: bigint,
+  makerFillE6: bigint,
+): Promise<PreparedFillTx> {
+  const operator = makeWalletClient(0);
+  if (!operator.account) throw new Error("the operator wallet has no account");
+  const args = [orderForCall(taker), [orderForCall(maker)], takerFillE6, [makerFillE6]] as const;
+  await chain.publicClient.simulateContract({
+    address: exchange,
+    abi: CTFExchangeAbi,
+    functionName: "matchOrders",
+    args,
+    account: operator.account,
+  });
+  const data = encodeFunctionData({ abi: CTFExchangeAbi, functionName: "matchOrders", args });
+  return presignTransaction(operator, { to: exchange, data });
+}
+
+/// The Order struct as the ABI takes it (the SDK's internal orderForCall).
+function orderForCall(o: SignedOrder) {
+  return {
+    salt: o.salt,
+    maker: o.maker,
+    signer: o.signer,
+    taker: o.taker,
+    tokenId: o.tokenId,
+    makerAmount: o.makerAmount,
+    takerAmount: o.takerAmount,
+    expiration: o.expiration,
+    nonce: o.nonce,
+    feeRateBps: o.feeRateBps,
+    side: o.side,
+    signatureType: o.signatureType,
+    signature: o.signature,
+  };
 }
 
 registerHandler("SETTLE_MATCH", {
@@ -850,27 +1225,35 @@ registerHandler("SETTLE_MATCH", {
     const p = job.payload as unknown as SettlePayload;
     const chain = await loadChain();
     const txHashes: string[] = [];
+    /// Fills given back because their maker was at fault; the job still
+    /// settles the rest.
+    const failedFills: { makerOrderId: string; reason: string }[] = [];
 
     for (const fill of p.fills) {
-      // Idempotent across retries: skip fills whose trades already settled.
-      const already = await prisma.trade.findFirst({
-        where: { id: { in: fill.tradeIds }, settlement: "CONFIRMED" },
+      // Idempotent across retries: skip fills whose trades already settled,
+      // or were already given back by an earlier attempt.
+      const done = await prisma.trade.findFirst({
+        where: { id: { in: fill.tradeIds }, settlement: { in: ["CONFIRMED", "FAILED"] } },
         select: { txHash: true },
       });
-      if (already) {
-        if (already.txHash) txHashes.push(already.txHash);
+      if (done) {
+        if (done.txHash) txHashes.push(done.txHash);
         continue;
       }
 
       const makerRow = await prisma.order.findUniqueOrThrow({ where: { id: fill.makerOrderId } });
       const makerSigned = deserializeOrder(makerRow.signedOrder);
+      // The exchange this pair was matched on (§8 item 3).
+      const exchangeAddr = checksumAddress(p.exchange ?? makerRow.exchange ?? chain.legacyExchangeAddr);
+      // A or B, or throw: the operator never signs for an unknown exchange.
+      const exchange = chain.exchangeReader(exchangeAddr).address;
 
       // Two ways to produce the taker leg, and they differ in *why*.
       //
       // Demo wallet: verex holds the key, so it mints a sub-order at the
       // maker's exact price for this fill's amounts and fills it whole.
       //
-      // External maker (V-A): verex holds no key. The client signed one order
+      // External taker (V-A): verex holds no key. The client signed one order
       // for its full size at its own limit price, and `matchOrders` takes the
       // fill amount separately from the order — so the same signature settles
       // every fill it crosses, partially. `takerFillAmount` is in the taker
@@ -889,58 +1272,140 @@ registerHandler("SETTLE_MATCH", {
           tokensE6: BigInt(fill.tokensE6),
           jusdE6: BigInt(fill.jusdE6),
           chainId: chain.chainId,
-          exchangeAddr: chain.exchangeAddr,
+          exchangeAddr,
         });
         takerFillE6 = takerSigned.makerAmount;
       }
-      const txHash = await chain
-        .exchangeAs(0)
-        .matchOrders(takerSigned, [makerSigned], takerFillE6, [BigInt(fill.makerFillE6)]);
+      const makerFillE6 = BigInt(fill.makerFillE6);
+
+      // One fill, one try: a revert is pinned on the maker or the taker
+      // (settle-fault.ts); anything else is transient and retries the job.
+      // The signed tx's hash is stored in job.result *before* the broadcast,
+      // and a retry reads that hash before simulating again (settleFillTx):
+      // after an RPC drop, a crash or a failed send, a fill that did settle
+      // is confirmed, never re-simulated into an OrderFilledOrCancelled that
+      // would blame its maker, and never sent twice.
+      const sent = await settleFillTx({
+        client: chain.publicClient,
+        storedHash: sentFills(job.result)[fill.makerOrderId],
+        prepare: () => prepareMatchOrders(chain, exchange, takerSigned, makerSigned, takerFillE6, makerFillE6),
+        record: (hash) =>
+          storeSentFill(job.id, fill.makerOrderId, hash).catch((e) => {
+            console.error(`SETTLE_MATCH ${job.id}: could not store ${hash} before its broadcast — nothing sent, the job retries:`, e);
+            throw e;
+          }),
+      });
+      if (sent.resumed) {
+        console.warn(
+          `SETTLE_MATCH ${job.id}: fill vs maker ${fill.makerOrderId} resumed on stored ${sent.txHash} → ${sent.outcome}`,
+        );
+      }
+
+      if (sent.outcome === "reverted") {
+        const failure = sent.failure;
+        const facts = await gatherFillFacts({
+          chain,
+          exchange: exchangeAddr,
+          maker: makerSigned,
+          makerFillE6,
+          taker: takerSigned,
+          takerFillE6,
+        });
+        const verdict = classifyFillFailure(facts);
+        console.warn(
+          `SETTLE_MATCH ${job.id}: fill vs maker ${fill.makerOrderId} reverted ` +
+            `(${revertDetail(failure) ?? (failure as any)?.shortMessage ?? "revert"}) → ${verdict.fault}: ${verdict.reason}`,
+        );
+        if (verdict.fault === "maker") {
+          await giveBackFill(p, fill, {
+            makerFaultReason: verdict.reason,
+            takerFinal: false,
+            legacyExchange: chain.legacyExchangeAddr,
+          });
+          failedFills.push({ makerOrderId: fill.makerOrderId, reason: verdict.reason });
+          continue;
+        }
+        if (verdict.fault === "taker") {
+          throw new NonRetryableSettleError("taker", verdict.reason, fill.makerOrderId);
+        }
+        // Neither side explains it: retry the job as before. A mined revert
+        // moved nothing, so its stored hash is dropped and the retry simulates
+        // afresh instead of re-reading the same reverted receipt.
+        if (sent.txHash) await storeSentFill(job.id, fill.makerOrderId, null);
+        throw failure;
+      }
+
+      const txHash = sent.txHash;
       txHashes.push(txHash);
       await prisma.trade.updateMany({
         where: { id: { in: fill.tradeIds } },
         data: { settlement: "CONFIRMED", txHash },
       });
     }
-    return { txHashes };
+    return failedFills.length > 0 ? { txHashes, failedFills } : { txHashes };
   },
 
-  /// Terminal failure → compensate: reverse the DB fills so the book and
-  /// feed match reality (nothing moved on-chain for unsettled fills).
-  async onFailed(job) {
+  /// Terminal failure (attempts exhausted, or a taker fault) → compensate
+  /// every fill that didn't settle, so the book and feed match the chain.
+  /// A fill whose stored hash (job.result.sentFills) mined successfully DID
+  /// settle: its trades are CONFIRMED, nothing is given back. One whose
+  /// hash can't be read (node down or slow) is held: its trades stay PENDING
+  /// and it is logged for a manual check, since reopening a maker the chain
+  /// may already have filled would get that maker cancelled for a fault on
+  /// the next taker. Everything else (no hash, never landed, mined reverted)
+  /// moved nothing on-chain and is given back: makers are reopened — these
+  /// failures were not theirs; a maker fault was handled inside `run`. The
+  /// taker is spent, unless every fill turned out settled and the taker is
+  /// not at fault: then it is left as a successful run would leave it.
+  async onFailed(job, _error, cause) {
     const p = job.payload as unknown as SettlePayload;
+    const fault = cause instanceof NonRetryableSettleError ? cause : null;
+    // `job` is the claim-time row: the hashes this run stored are only in
+    // the database.
+    const row = await prisma.chainJob.findUnique({ where: { id: job.id }, select: { result: true } });
+    const stored = sentFills(row?.result);
+    let reader: Promise<ChainCtx> | null = null;
+    const client = () => (reader ??= loadChain()).then((c) => c.publicClient);
+    let gaveBack = false;
+    let held = false;
     for (const fill of p.fills) {
-      const trades = await prisma.trade.findMany({
-        where: { id: { in: fill.tradeIds }, settlement: "PENDING" },
+      // Settled by `run`, or given back already (a maker fault): nothing to do.
+      const open = await prisma.trade.count({ where: { id: { in: fill.tradeIds }, settlement: "PENDING" } });
+      if (open === 0) continue;
+      const decision = onFailedFillAction(await readPriorFillTx(client, stored[fill.makerOrderId]));
+      if (decision.action === "confirm") {
+        await prisma.trade.updateMany({
+          where: { id: { in: fill.tradeIds }, settlement: "PENDING" },
+          data: { settlement: "CONFIRMED", txHash: decision.txHash },
+        });
+        console.warn(`SETTLE_MATCH ${job.id}: fill vs maker ${fill.makerOrderId} did settle (${decision.txHash}) — confirmed, not given back`);
+        continue;
+      }
+      if (decision.action === "hold") {
+        held = true;
+        console.error(
+          `SETTLE_MATCH ${job.id}: fill vs maker ${fill.makerOrderId} has a stored hash ${String(stored[fill.makerOrderId])} ` +
+            "whose receipt could not be read — left PENDING, not given back; reconcile it by hand against that hash",
+        );
+        continue;
+      }
+      const makerAtFault = fault?.fault === "maker" && fault.makerOrderId === fill.makerOrderId;
+      const gave = await giveBackFill(p, fill, {
+        makerFaultReason: makerAtFault ? fault!.reason : undefined,
+        takerFinal: true,
       });
-      if (trades.length === 0) continue; // this fill settled before the failure
-      const tokens = Number(formatUnits(BigInt(fill.tokensE6), 6));
-      const jusd = Number(formatUnits(BigInt(fill.jusdE6), 6));
-      await prisma.$transaction([
-        prisma.trade.updateMany({
-          where: { id: { in: fill.tradeIds } },
-          data: { settlement: "FAILED" },
-        }),
-        prisma.order.update({
-          where: { id: fill.makerOrderId },
-          data: { sizeFilled: { decrement: tokens } },
-        }),
-        // Reopen the maker only if it is still live and its maker never asked
-        // to cancel. A cancel (the maker's own signed one, or a resolve/MM
-        // sweep) must stick, and so must one that arrived while this fill was
-        // pending (order-cancel.ts): the stored signature has no expiry, so a
-        // revived row would settle on-chain later.
-        ...reopenOrCancelMaker(prisma, fill.makerOrderId),
-        prisma.market.update({
-          where: { id: p.marketId },
-          data: { volume: { decrement: jusd } },
-        }),
-      ]);
+      if (gave) gaveBack = true;
     }
-    // The taker order is spent either way — mark what didn't settle.
-    await prisma.order.update({
-      where: { id: p.takerOrderId },
-      data: { status: "CANCELLED" },
-    }).catch(() => {});
+    if (fault?.fault !== "taker" && !gaveBack && !held) {
+      console.warn(`SETTLE_MATCH ${job.id}: every fill settled after all — taker ${p.takerOrderId} left as it is`);
+      return;
+    }
+    // The taker order is spent — mark what didn't settle.
+    await prisma.order
+      .updateMany({
+        where: { id: p.takerOrderId, status: { notIn: ["CANCELLED", "EXPIRED"] } },
+        data: { status: "CANCELLED", ...(fault?.fault === "taker" ? { cancelReason: fault.reason } : {}) },
+      })
+      .catch(() => {});
   },
 });

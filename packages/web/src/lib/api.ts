@@ -459,6 +459,10 @@ export async function postSignedOrder(body: {
   amount: number;
   price: number;
   signedOrder: Record<string, string | number>;
+  /// The EOA that controls the order (spec §2.6): required for type 3, where
+  /// maker = signer = the smart account; optional for types 0 and 2, whose
+  /// owner the API reads off the order.
+  owner?: string;
 }): Promise<PlaceOrderResult> {
   const res = await fetch(`${BROWSER_API}/orders`, {
     method: "POST",
@@ -481,11 +485,19 @@ export type OpenOrder = {
   createdAt: string;
   market: { slug: string; title: string };
   outcome: { label: string };
+  // Smart wallets (spec §2.6). Optional: an API from before WP9b doesn't send them.
+  maker?: string;
+  /// The EOA that controls the order and signs its cancel.
+  owner?: string | null;
+  /// The exchange the order was signed for: its cancel uses this domain.
+  exchange?: string | null;
+  signatureType?: number;
+  cancelReason?: string | null;
+  /// Signed for the exchange that isn't active: out of the book until it is.
+  parked?: boolean;
 };
 
-export async function getOpenOrdersByAddress(address: string, slug?: string): Promise<OpenOrder[]> {
-  const qs = new URLSearchParams({ address });
-  if (slug) qs.set("slug", slug);
+async function getOpenOrders(qs: URLSearchParams): Promise<OpenOrder[]> {
   try {
     const res = await fetch(`${BROWSER_API}/orders?${qs}`, { cache: "no-store" });
     if (!res.ok) return [];
@@ -494,6 +506,20 @@ export async function getOpenOrdersByAddress(address: string, slug?: string): Pr
   } catch {
     return [];
   }
+}
+
+/// Orders whose maker is `address` (a trading account: the wallet, its Safe or its smart account).
+export async function getOpenOrdersByAddress(address: string, slug?: string): Promise<OpenOrder[]> {
+  const qs = new URLSearchParams({ address });
+  if (slug) qs.set("slug", slug);
+  return getOpenOrders(qs);
+}
+
+/// Orders controlled by the EOA `owner`, across every trading account it signs for (`GET /orders?owner=`).
+export async function getOpenOrdersByOwner(owner: string, slug?: string): Promise<OpenOrder[]> {
+  const qs = new URLSearchParams({ owner });
+  if (slug) qs.set("slug", slug);
+  return getOpenOrders(qs);
 }
 
 /// What a cancel did, decided under the order's row lock (API order-cancel.ts).
@@ -511,18 +537,26 @@ export type CancelResult = {
   settlementPending?: boolean;
 };
 
-/// Cancel by signature: the maker signs CancelOrder{orderId, deadline}.
+/// Cancel by signature: the order's **owner** signs CancelOrder{orderId,
+/// deadline} over the domain of the order's own exchange, and the body's
+/// `address` is that owner (spec §2.6: `address` must equal `order.owner`).
+/// For a plain or 7702 wallet the owner is the maker; for a Safe or a 4337
+/// account it is the EOA behind it, never the account. Pass `{owner}` to say
+/// so explicitly; `{address}` is the same field under its wire name.
 /// A refusal (409: nothing left to cancel) throws with `orderStatus` set to
 /// the status that refused it, e.g. FILLED when a fill won the race, and
 /// `settlementPending` when that fill is still settling.
 export async function cancelOrderSigned(
   orderId: string,
-  body: { address: string; signature: string; deadline: string },
+  body:
+    | { address: string; signature: string; deadline: string }
+    | { owner: string; signature: string; deadline: string },
 ): Promise<CancelResult> {
+  const address = "owner" in body ? body.owner : body.address;
   const res = await fetch(`${BROWSER_API}/orders/${encodeURIComponent(orderId)}`, {
     method: "DELETE",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify(body),
+    body: JSON.stringify({ address, signature: body.signature, deadline: body.deadline }),
   });
   const data = await res.json().catch(() => null);
   if (!res.ok) {
@@ -603,6 +637,35 @@ export type ApiConfig = {
   /// read here rather than written down anywhere (2026-08-27, jay) — the faucet
   /// panel shows it so a wallet can be pointed at the right token.
   jusd?: string | null;
+
+  // ── Smart wallets (spec dec-02 §2.6) ──
+  // Every field is optional: an API from before WP9b sends none of them, and
+  // the web must then behave exactly as it did (plain wallets only). Read them
+  // through lib/trading-account.ts (`smartWalletConfig`), which treats a
+  // missing field as null / false.
+  /// Which exchange is active. `exchange` above is always the active one.
+  activeExchange?: "legacy" | "erc1271" | null;
+  exchanges?: { legacy: string; erc1271: string | null } | null;
+  /// The Safe factory set on the exchanges; null while Safe trading is off.
+  safeFactory?: string | null;
+  smartAccount?: {
+    delegator: string;
+    delegationManager: string;
+    entryPoint: string;
+    hybridImpl: string;
+    simpleFactory: string;
+    enforcers: Record<string, string>;
+  } | null;
+  /// ERC-4337: the bundler and paymaster, reached only through the API proxy.
+  aa?: {
+    mode: "bundler" | "self-relay";
+    bundlerPath: string;
+    paymasterPath: string;
+    paymaster: string | null;
+  } | null;
+  relayer?: { address: string; enabled: boolean; dailyBudgetLeftWei: string } | null;
+  /// The Verex wallet (a browser-held key) is offered only when this is true.
+  localWalletAllowed?: boolean;
 };
 
 export async function getConfig(): Promise<ApiConfig> {
@@ -621,7 +684,155 @@ export async function getConfig(): Promise<ApiConfig> {
       umaAdapter: null,
       umaOracleMock: false,
       jusd: null,
+      activeExchange: null,
+      exchanges: null,
+      safeFactory: null,
+      smartAccount: null,
+      aa: null,
+      relayer: null,
+      localWalletAllowed: false,
     };
+  }
+}
+
+// ── Relayer (smart wallets, spec §2.6) ──────────────────────────────────────
+// Every relay route answers {jobId}; the caller polls GET /jobs/:id until the
+// job is CONFIRMED ({result:{txHash}}) or FAILED. Bigints travel as decimal
+// strings. Refusals: 400 rejected, 429 rate limit, 503 budget used up or
+// relayer off.
+
+export type RelayErrorKind = "rejected" | "rateLimited" | "budgetExhausted" | "disabled" | "failed" | "timeout";
+
+/// A relay request that didn't go through. `kind` picks the message:
+/// `relayErrorKey(kind)`; `relay.rejected` and `relay.failed` take `{reason}`
+/// (= `message`).
+export class RelayError extends Error {
+  constructor(
+    public readonly kind: RelayErrorKind,
+    message: string,
+    public readonly status?: number,
+  ) {
+    super(message);
+    this.name = "RelayError";
+  }
+}
+
+export function relayErrorKey(
+  kind: RelayErrorKind,
+): "relay.rejected" | "relay.rateLimited" | "relay.budgetExhausted" | "relay.disabled" | "relay.failed" | "relay.timeout" {
+  return `relay.${kind}` as const;
+}
+
+/// JSON with every bigint as a decimal string (SafeTx fields, wei amounts).
+export function toWireJson(value: unknown): string {
+  return JSON.stringify(value, (_key, v) => (typeof v === "bigint" ? v.toString() : v));
+}
+
+/// 400 / 429 / 503 → the RelayError kind. A 503 is "budget used up" or
+/// "relayer off"; the API may say which in `code`, else the message decides.
+/// Any other 5xx (a crashed relay route, the /backend proxy unable to reach
+/// the API) is the server failing, not a refusal of the request: `failed`.
+export function relayErrorKind(status: number, body: { error?: unknown; code?: unknown } | null): RelayErrorKind {
+  if (status >= 500 && status !== 503) return "failed";
+  const code = typeof body?.code === "string" ? body.code : "";
+  if (code === "rejected" || code === "rateLimited" || code === "budgetExhausted" || code === "disabled") return code;
+  if (status === 429) return "rateLimited";
+  if (status === 503) return /budget/i.test(String(body?.error ?? "")) ? "budgetExhausted" : "disabled";
+  return "rejected";
+}
+
+async function postRelay(path: string, body: unknown): Promise<{ jobId: string }> {
+  const res = await fetch(`${BROWSER_API}${path}`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: toWireJson(body),
+  });
+  const data = (await res.json().catch(() => null)) as { jobId?: unknown; error?: unknown; code?: unknown } | null;
+  if (!res.ok) {
+    const message = typeof data?.error === "string" ? data.error : `relay failed (HTTP ${res.status})`;
+    throw new RelayError(relayErrorKind(res.status, data), message, res.status);
+  }
+  if (typeof data?.jobId !== "string") throw new RelayError("failed", "the relayer answered without a job id", res.status);
+  return { jobId: data.jobId };
+}
+
+/// Design A, Verex wallet: the 7702 authorization (absent once U is already
+/// delegated to the expected DeleGator) and the two signed approval
+/// delegations (`jusdApprove`, `ctfApprove`). Delegation salts stay hex
+/// strings ("0x00"), as the sdk builds them.
+export const relay7702Setup = (body: { user: string; authorization?: unknown; delegations: unknown[] }) =>
+  postRelay("/relayer/7702/setup", body);
+
+/// Design A, Verex wallet: redeem `slug` through the stored, signed redeem delegation.
+export const relay7702Redeem = (body: { user: string; delegation: unknown; slug: string }) =>
+  postRelay("/relayer/7702/redeem", body);
+
+/// Design B: create the owner's Safe from its CreateProxy signature.
+export const relaySafeCreate = (body: { owner: string; signature: string }) => postRelay("/relayer/safe/create", body);
+
+/// Design B: execute a SafeTx the owner signed. `tx` may carry bigints; they go as decimal strings.
+export const relaySafeExec = (body: {
+  safe: string;
+  tx: unknown;
+  signature: string;
+  purpose: "redeem" | "withdraw" | "cancel" | "approve";
+  slug?: string;
+}) => postRelay("/relayer/safe/exec", body);
+
+export type RelayerStatus = {
+  enabled: boolean;
+  address?: string | null;
+  dailyBudgetLeftWei?: string | null;
+} & Record<string, unknown>;
+
+export async function getRelayerStatus(): Promise<RelayerStatus | null> {
+  try {
+    const res = await fetch(`${BROWSER_API}/relayer/status`, { cache: "no-store" });
+    if (!res.ok) return null;
+    return (await res.json()) as RelayerStatus;
+  } catch {
+    return null;
+  }
+}
+
+/// Poll GET /jobs/:id until the job settles. Resolves with the job's txHash
+/// (null if the job recorded none) and its full result; throws a RelayError
+/// `failed` (FAILED, with the job's error) or `timeout`. A transient fetch
+/// failure keeps polling.
+export async function waitForJob(
+  jobId: string,
+  opts: { timeoutMs?: number; intervalMs?: number; onStatus?: (job: JobInfo) => void } = {},
+): Promise<{ txHash: string | null; result: JobInfo["result"] }> {
+  const timeoutMs = opts.timeoutMs ?? 120_000;
+  const intervalMs = opts.intervalMs ?? 1_000;
+  const until = Date.now() + timeoutMs;
+  for (;;) {
+    const job = await getJob(jobId);
+    if (job) {
+      opts.onStatus?.(job);
+      if (job.status === "CONFIRMED") {
+        const txHash = typeof job.result?.txHash === "string" ? job.result.txHash : null;
+        return { txHash, result: job.result };
+      }
+      if (job.status === "FAILED") {
+        throw new RelayError("failed", typeof job.result?.error === "string" ? job.result.error : "the job failed");
+      }
+    }
+    if (Date.now() >= until) throw new RelayError("timeout", `job ${jobId} not settled after ${timeoutMs} ms`);
+    await new Promise((r) => setTimeout(r, intervalMs));
+  }
+}
+
+/// In-flight redeems for a trading account by address (`GET /redeems/pending`): slug → jobId, like the
+/// demo-wallet form `getPendingRedeems(index)`.
+export async function getPendingRedeemsByAddress(address: string): Promise<{ jobId: string; slug: string }[]> {
+  try {
+    const res = await fetch(`${BROWSER_API}/redeems/pending?${new URLSearchParams({ address })}`, { cache: "no-store" });
+    if (!res.ok) return [];
+    const data = await res.json();
+    return data.redeems ?? [];
+  } catch {
+    return [];
   }
 }
 

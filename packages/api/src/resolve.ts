@@ -9,7 +9,7 @@ import type { Prisma } from "@prisma/client";
 import { prisma } from "./db";
 import { account, loadChain } from "./chain";
 import { enqueueJob, registerHandler } from "./worker";
-import type { Address } from "@verex/sdk";
+import { checksumAddress, type Address } from "@verex/sdk";
 
 function httpError(message: string, statusCode: number): Error {
   return Object.assign(new Error(message), { statusCode });
@@ -359,6 +359,11 @@ const payoutRedemptionAbi = [
 /// `PayoutRedemption` in it, and that event names this redeemer and this
 /// market's condition. Only then does a REDEEM row appear.
 ///
+/// Also the record step for redeems the relayer sends on a smart account's
+/// behalf (7702 `redeemDelegations`, Safe `execTransaction`): the CTF's
+/// `redeemer` is the account itself there too, so the same check applies and
+/// the relayer calls this with the account's address and the mined tx hash.
+///
 /// Idempotent on `txHash` — reporting the same transaction twice records once.
 export async function recordExternalRedeem(
   req: ExternalRedeemRequest,
@@ -469,6 +474,30 @@ export async function pendingRedeems(accountIndex: number): Promise<{ jobId: str
   return jobs.flatMap((j) => {
     const slug = slugById.get((j.payload as unknown as RedeemPayload).marketId);
     return slug ? [{ jobId: j.id, slug }] : [];
+  });
+}
+
+/// A trading account's in-flight relayed redeems (`GET /redeems/pending?address=`),
+/// the by-address form of `pendingRedeems`: RELAY jobs still PENDING or
+/// RUNNING whose payload is a redeem for `address` (relayer/send.ts stores
+/// the address checksummed). A provider wallet or a 4337 account sends its own
+/// redeem and reports it afterwards, so it has none.
+export async function pendingRedeemsByAddress(address: string): Promise<{ jobId: string; slug: string }[]> {
+  const jobs = await prisma.chainJob.findMany({
+    where: {
+      type: "RELAY",
+      status: { in: ["PENDING", "RUNNING"] },
+      AND: [
+        { payload: { path: ["address"], equals: checksumAddress(address) } },
+        { payload: { path: ["purpose"], equals: "redeem" } },
+      ],
+    },
+    select: { id: true, payload: true },
+    orderBy: { createdAt: "asc" },
+  });
+  return jobs.flatMap((j) => {
+    const slug = (j.payload as { slug?: unknown } | null)?.slug;
+    return typeof slug === "string" && slug ? [{ jobId: j.id, slug }] : [];
   });
 }
 
