@@ -45,6 +45,7 @@ TELEGRAM_CHAT_ID=${TELEGRAM_CHAT_ID:-}   # unset = Telegram trade/faucet/resolve
 SECRET_NAME="verex-database-url-${DB_NAME}" # per-DB secret so staging/prod don't collide
 AR_REPO=${AR_REPO:-verex}
 API_IMAGE="${REGION}-docker.pkg.dev/${PROJECT_ID}/${AR_REPO}/api:${DB_NAME}"
+WEB_IMAGE="${REGION}-docker.pkg.dev/${PROJECT_ID}/${AR_REPO}/web:${DB_NAME}"
 
 echo "▶ Project / APIs ($PROJECT_ID)"
 gcloud config set project "$PROJECT_ID" >/dev/null
@@ -198,14 +199,17 @@ kill "$PROXY_PID" 2>/dev/null || true
 trap - EXIT
 
 # --- Deploy API ---
-# The API now depends on the workspace package @verex/sdk, so the image is
-# built from the REPO ROOT context (packages/api/Dockerfile.cloud via
-# cloudbuild-api.yaml) — `--source packages/api` can't resolve workspace:*.
-echo "▶ Build API image (repo-root workspace build)"
+# The API and the web app both depend on the workspace package @verex/sdk, so
+# both images are built from the REPO ROOT context (cloudbuild-api.yaml,
+# cloudbuild-web.yaml) — `--source packages/…` can't resolve workspace:*.
+# Both are built before either is deployed: a web build that fails then leaves
+# the running pair alone, instead of a new API behind an old web.
+echo "▶ Build API and web images (repo-root workspace builds)"
 gcloud artifacts repositories describe "$AR_REPO" --location="$REGION" >/dev/null 2>&1 \
   || gcloud artifacts repositories create "$AR_REPO" --location="$REGION" --repository-format=docker
 pnpm --filter @verex/sdk sync-abis   # generated abis must exist in the build context
 gcloud builds submit --config cloudbuild-api.yaml --substitutions "_IMAGE=$API_IMAGE" .
+gcloud builds submit --config cloudbuild-web.yaml --substitutions "_IMAGE=$WEB_IMAGE" .
 
 echo "▶ Deploy $SERVICE_API"
 # --max-instances 1 (API): 데모 트래픽엔 인스턴스 1개(동시 80요청)로 충분하고, 무엇보다
@@ -232,13 +236,13 @@ gcloud run deploy "$SERVICE_API" --image "$API_IMAGE" --region "$REGION" \
   --allow-unauthenticated
 API_URL=$(gcloud run services describe "$SERVICE_API" --region "$REGION" --format='value(status.url)')
 
-# --- Deploy Web (uses packages/web/Dockerfile; API_URL is a RUNTIME env, no rebuild needed) ---
+# --- Deploy Web (API_URL is a RUNTIME env, no rebuild needed) ---
 echo "▶ Deploy $SERVICE_WEB"
 WEB_ENV_PAIRS=("API_URL=$API_URL")
 [ -n "$TELEGRAM_CHAT_ID" ] && WEB_ENV_PAIRS+=("TELEGRAM_CHAT_ID=$TELEGRAM_CHAT_ID")
 WEB_SECRET_ARGS=()
 [ -n "$WEB_TELEGRAM_SECRET" ] && WEB_SECRET_ARGS=(--set-secrets "$WEB_TELEGRAM_SECRET")
-gcloud run deploy "$SERVICE_WEB" --source packages/web --region "$REGION" \
+gcloud run deploy "$SERVICE_WEB" --image "$WEB_IMAGE" --region "$REGION" \
   --set-env-vars "$(IFS=,; echo "${WEB_ENV_PAIRS[*]}")" \
   "${WEB_SECRET_ARGS[@]+"${WEB_SECRET_ARGS[@]}"}" \
   --max-instances 2 \

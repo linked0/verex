@@ -1,4 +1,4 @@
-# Upload filter for `gcloud builds submit` (repo-root context, API image).
+# Upload filter for `gcloud builds submit` (repo-root context, API and web images).
 # Without this file gcloud falls back to .gitignore, which would drop the
 # generated packages/sdk/src/abis/*.ts the Docker build needs.
 .git
@@ -6,16 +6,18 @@
 node_modules/
 .pnpm-store/
 .next/
+.next-verify/
+*.tsbuildinfo
 dist/
 out/
 cache/
-docs/
-scripts/
+# Anchored: packages/web/src/content/docs is the web app's own docs pages.
+/docs/
+/scripts/
 packages/contracts/out/
 packages/contracts/cache/
 packages/contracts/broadcast/
 packages/contracts/lib/
-packages/web/
 packages/cli/
 .env
 .env.*

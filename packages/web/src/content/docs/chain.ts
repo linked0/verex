@@ -1,9 +1,9 @@
 import type { Doc } from "@/lib/docs-types";
 
 // Contract addresses below mirror packages/contracts/deployments.json — the
-// manifest the seed and deploy scripts actually read. They are inlined here
-// because the web image builds from packages/web alone (deploy.sh uses
-// `--source packages/web`), so the manifest is not in the build context.
+// manifest the seed and deploy scripts actually read. They are inlined here:
+// the web image gets packages/web and packages/sdk only (packages/web/Dockerfile),
+// so the manifest is not there at build time.
 // If an environment is ever re-deployed, update both places.
 const SCAN = "https://sepolia.etherscan.io/address";
 

@@ -1,0 +1,8 @@
+# Cloud Build: verex web image from the repo-root context (workspace build).
+# Invoked by scripts/deploy.sh and .github/workflows/deploy-staging.yml:
+#   gcloud builds submit --config cloudbuild-web.yaml --substitutions _IMAGE=<tag> .
+steps:
+  - name: gcr.io/cloud-builders/docker
+    args: ["build", "-f", "packages/web/Dockerfile", "-t", "${_IMAGE}", "."]
+images:
+  - "${_IMAGE}"
