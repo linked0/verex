@@ -1382,6 +1382,8 @@ All P3 code is on `claude/verex-p3-devnet` (worktree `~/work/verex-wt-p3`; merge
 
 **2026-12-16:** PR #32, retargeted at `main` and tested together with that day's fixes and the agent-key change to exchange B, which the 12-14 rehearsal predates. The redeploy, the recording, the seed and the gasless flow were all rehearsed on a private chain 313370 (log: [2026-12-16](../../history/2026-12-16.md)). Nothing is deployed.
 
+**2026-12-17:** the code and its two database migrations are in production, with the old market rows kept (`SKIP_SEED=1`). `/config` there shows `preflight.ok: false`, so the site can be browsed but not traded. The four launch steps below are all still open (log: [2026-12-17](../../history/2026-12-17.md)).
+
 **P3-LAUNCH, in order, when jay says go:**
 1. Top up the prod operator from the devnet faucet: it holds 0.0688 ETH and the script's guard needs 0.2.
 2. `./scripts/devnet-redeploy.sh --rpc https://devnet.jaylabs.xyz/rpc --dry-run`, then without `--dry-run` (runbook §11.4), and commit `deployments.json`.
