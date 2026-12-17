@@ -20,6 +20,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Separator } from "@/components/ui/separator";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useLocale } from "@/components/LocaleProvider";
+import { demoWalletName } from "@/lib/uma-voters";
 import { useWallet } from "@/components/WalletProvider";
 import { SettlementChip } from "@/components/SettlementChip";
 import {
@@ -290,7 +291,7 @@ export default function PortfolioClient() {
               <Wallet className="h-4 w-4" />{" "}
               {isExternal
                 ? t("portfolio.externalWalletBalance")
-                : t("portfolio.walletBalance", { n: accountIndex })}
+                : t("portfolio.walletBalance", { wallet: demoWalletName(t, accountIndex) })}
             </CardTitle>
           </CardHeader>
           <CardContent className="text-2xl font-bold tabular-nums">

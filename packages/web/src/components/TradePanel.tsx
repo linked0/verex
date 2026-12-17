@@ -14,6 +14,7 @@ import { Separator } from "@/components/ui/separator";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useWallet } from "@/components/WalletProvider";
 import { useLocale } from "@/components/LocaleProvider";
+import { demoWalletName } from "@/lib/uma-voters";
 import { SettlementChip } from "@/components/SettlementChip";
 import { cents, postTrade, type Market, type TradeResult } from "@/lib/api";
 import { cn } from "@/lib/utils";
@@ -286,7 +287,7 @@ function DemoTradePanel({ market }: { market: Market }) {
         )}
 
         <p className="text-[11px] leading-relaxed text-muted-foreground">
-          {t("market.tradeNote")} {t("nav.demoWallet", { n: accountIndex })}
+          {t("market.tradeNote")} {demoWalletName(t, accountIndex)}
           {summary ? ` · $${summary.jusd.toLocaleString(intl, { maximumFractionDigits: 0 })} jUSD` : ""}
         </p>
       </CardContent>

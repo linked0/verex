@@ -633,6 +633,8 @@ export type ApiConfig = {
   umaAdapter: string | null;
   /// True when the oracle is the demo mock — dispute/vote controls exist only then.
   umaOracleMock?: boolean;
+  /// Demo wallets that hold UMA test tokens (#11-20). Empty off the local chain.
+  umaVoters?: number[];
   /// The JUSD the faucet mints. Re-deployed on every local reset, so it is
   /// read here rather than written down anywhere (2026-08-27, jay) — the faucet
   /// panel shows it so a wallet can be pointed at the right token.
@@ -690,6 +692,7 @@ export async function getConfig(): Promise<ApiConfig> {
       umaAvailable: false,
       umaAdapter: null,
       umaOracleMock: false,
+      umaVoters: [],
       jusd: null,
       activeExchange: null,
       exchanges: null,
@@ -873,6 +876,8 @@ export type UmaLifecycle = {
     expirationTime: number; // unix seconds; 0 until proposed
     settled: boolean;
     ballots: { voter: string; voterIndex: number | null; answer: UmaAnswer | null }[];
+    /// The UMA voters, listed only while a dispute is open. `uma` is null when the token isn't on this chain.
+    voters?: { index: number; address: string; uma: number | null }[];
   };
 };
 

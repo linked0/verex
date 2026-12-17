@@ -17,6 +17,7 @@ import type { ChainJob, OracleType } from "@prisma/client";
 import { UMA_SEPOLIA, type Address } from "@verex/sdk";
 import { prisma } from "./db";
 import { loadChain, account } from "./chain";
+import { DEMO_WALLET_RANGE, isDemoWallet } from "./demo-wallets";
 import { enqueueJob, registerHandler } from "./worker";
 import { createBinaryMarketOnChain, type UmaCreateArgs } from "./market-create";
 import { postLadders } from "./mm";
@@ -131,8 +132,8 @@ export async function createMarketGroup(req: CreateGroupRequest): Promise<Create
   if (!(liquidity >= 1 && liquidity <= LIQUIDITY_MAX)) {
     throw httpError(`liquidity per outcome must be 1..${LIQUIDITY_MAX} jUSD`, 400);
   }
-  if (!Number.isInteger(req.creatorIndex) || req.creatorIndex < 0 || req.creatorIndex > 9) {
-    throw httpError("creatorIndex must be 0..9", 400);
+  if (req.creatorIndex !== 0 && !isDemoWallet(req.creatorIndex)) {
+    throw httpError(`creatorIndex must be 0 or ${DEMO_WALLET_RANGE}`, 400);
   }
   const creator = account(req.creatorIndex).address;
 

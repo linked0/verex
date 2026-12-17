@@ -8,6 +8,7 @@ import { formatUnits, getAddress, parseEventLogs, type Hex } from "viem";
 import type { Prisma } from "@prisma/client";
 import { prisma } from "./db";
 import { account, loadChain } from "./chain";
+import { DEMO_WALLET_RANGE, isDemoWallet } from "./demo-wallets";
 import { redemptionOf, splitSides } from "./redeem-burns";
 import { enqueueJob, registerHandler } from "./worker";
 import { checksumAddress, type Address } from "@verex/sdk";
@@ -516,7 +517,7 @@ export async function pendingRedeemsByAddress(address: string): Promise<{ jobId:
 /// first. Idempotent per (market, wallet): while a redeem is in flight,
 /// asking again returns the same job instead of queueing a duplicate burn.
 export async function redeemPosition(req: RedeemRequest): Promise<RedeemResult> {
-  if (req.accountIndex < 1 || req.accountIndex > 9) throw httpError("accountIndex must be 1..9", 400);
+  if (!isDemoWallet(req.accountIndex)) throw httpError(`accountIndex must be ${DEMO_WALLET_RANGE}`, 400);
   const chain = await loadChain();
   if (chain.chainId === 0) throw httpError("redeem is disabled in this environment", 400);
 

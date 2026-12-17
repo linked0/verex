@@ -9,6 +9,7 @@ GCP (Cloud SQL / Cloud Run / Secret Manager) commands aren't a black box.
 | [`deploy.sh`](deploy.sh) | deploy two services + managed DB to GCP (**DRAFT**) | Google Cloud |
 | [`fork-guard.sh`](fork-guard.sh) | refuse unless the RPC is the local anvil Sepolia fork | your machine |
 | [`fund-local.sh`](fund-local.sh) | give the smart-wallet keys 100 ETH on the fork (`pnpm fund:local`) | your machine |
+| [`fund-uma-voters.sh`](fund-uma-voters.sh) | give the ten UMA voters (#11–20) 10,000 test UMA and gas on the fork (`pnpm fund:voters`) | your machine |
 | [`aa-local.sh`](aa-local.sh) | run the ERC-4337 bundler (Alto) on :4337 (`pnpm aa:bundler`) | your machine |
 | [`aa-libs.sh`](aa-libs.sh) | fetch the `aa` foundry profile's Solidity libs into `packages/contracts/lib-aa` (`pnpm aa:libs`) | your machine |
 

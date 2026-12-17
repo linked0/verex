@@ -13,7 +13,7 @@
 // voting there would be theatre, and proposing/disputing needs WETH the demo
 // wallets don't hold. Reads work against both oracles.
 
-import { formatUnits } from "viem";
+import { erc20Abi, formatUnits } from "viem";
 import {
   UMA_YES,
   UMA_NO,
@@ -23,7 +23,8 @@ import {
   type UmaRequestState,
 } from "@verex/sdk";
 import { prisma } from "./db";
-import { loadChain, accountAddress, type ChainCtx } from "./chain";
+import { loadChain, accountAddress, IS_LOCAL_NODE, type ChainCtx } from "./chain";
+import { DEMO_WALLET_RANGE, UMA_SEPOLIA_TOKEN, UMA_VOTER_INDEXES, isDemoWallet } from "./demo-wallets";
 
 function httpError(message: string, statusCode: number): Error {
   const e = new Error(message) as Error & { statusCode: number };
@@ -82,6 +83,22 @@ function requireMock(chain: ChainCtx) {
   }
 }
 
+/// The UMA voters and the test UMA each one holds, for the jury list. `uma` is
+/// null when the token isn't on this chain (a plain anvil). Shown only: the
+/// mock counts one vote per wallet, whatever the balance.
+async function umaVoters(chain: ChainCtx): Promise<{ index: number; address: Address; uma: number | null }[]> {
+  if (!chain.umaOracleMock || !IS_LOCAL_NODE) return [];
+  return Promise.all(
+    UMA_VOTER_INDEXES.map(async (index) => {
+      const address = accountAddress(index);
+      const balance = await chain.publicClient
+        .readContract({ address: UMA_SEPOLIA_TOKEN, abi: erc20Abi, functionName: "balanceOf", args: [address] })
+        .catch(() => null);
+      return { index, address, uma: balance === null ? null : Number(formatUnits(balance, 18)) };
+    }),
+  );
+}
+
 /// Read-only lifecycle view for the market page's oracle panel.
 export async function umaLifecycle(slug: string) {
   const chain = await loadChain();
@@ -95,10 +112,15 @@ export async function umaLifecycle(slug: string) {
     ? await oracle.getBallots(key)
     : [];
 
+  // The voters are only drawn while a dispute is open, so only then read their balances.
+  const voters = state === "Disputed" ? await umaVoters(chain) : [];
+
   // Which demo wallet an address belongs to (if any) — the UI names jurors
   // "wallet #2", not 0x-strings.
   const indexOf = new Map<string, number>();
-  for (let i = 0; i <= 5; i++) indexOf.set(accountAddress(i).toLowerCase(), i);
+  for (const i of [0, 1, 2, 3, 4, 5, ...(IS_LOCAL_NODE ? UMA_VOTER_INDEXES : [])]) {
+    indexOf.set(accountAddress(i).toLowerCase(), i);
+  }
 
   const bondDecimals = chain.umaOracleMock ? 6 : 18; // jUSD vs WETH
   return {
@@ -125,6 +147,7 @@ export async function umaLifecycle(slug: string) {
         voterIndex: indexOf.get(b.voter.toLowerCase()) ?? null,
         answer: priceToAnswer(b.answer),
       })),
+      voters,
     },
   };
 }
@@ -134,8 +157,8 @@ export async function umaLifecycle(slug: string) {
 /// separate parties in UMA's design, and a demo that lets one screen drive all
 /// of them teaches the opposite of what the oracle is for.
 function requireAccount(accountIndex: number, opts: { juryOnly?: boolean } = {}) {
-  if (!Number.isInteger(accountIndex) || accountIndex < 0 || accountIndex > 9) {
-    throw httpError("accountIndex must be 0..9", 400);
+  if (accountIndex !== 0 && !isDemoWallet(accountIndex)) {
+    throw httpError(`accountIndex must be 0 or ${DEMO_WALLET_RANGE}`, 400);
   }
   // The operator runs the venue; letting it also judge its own markets is the
   // conflict of interest UMA exists to remove. Proposing/disputing are fine —

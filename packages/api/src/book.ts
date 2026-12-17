@@ -41,6 +41,7 @@ import {
 } from "@verex/sdk";
 import { prisma } from "./db";
 import { loadChain, account, makeWalletClient, type ChainCtx } from "./chain";
+import { DEMO_WALLET_RANGE, isDemoWallet } from "./demo-wallets";
 import { readAgentLimit, reserveAgentBudget } from "./agent-orders";
 import { parseSignedCancel, verifySignedCancel, type SignedCancelBody } from "./cancel-auth";
 import { cancelForFault, cancelIfOpen, reopenOrCancelMaker, type CancelOutcome } from "./order-cancel";
@@ -418,8 +419,8 @@ export async function placeOrder(req: PlaceOrderRequest): Promise<PlaceOrderResu
   const clientOrder = external ? checksumOrderAddresses(deserializeOrder(req.signedOrder)) : null;
   const accountIndex = external ? null : req.accountIndex!;
   const isMM = accountIndex === 0;
-  if (!external && !isMM && (accountIndex! < 1 || accountIndex! > 9)) {
-    throw httpError("accountIndex must be 1..9 (0 is the operator MM)", 400);
+  if (!external && !isMM && !isDemoWallet(accountIndex!)) {
+    throw httpError(`accountIndex must be ${DEMO_WALLET_RANGE} (0 is the operator MM)`, 400);
   }
   if (!(req.amount > 0) || req.amount > 1_000_000) throw httpError("amount must be > 0 and sane", 400);
   if (req.type === "limit") {

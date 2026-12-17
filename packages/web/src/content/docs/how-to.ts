@@ -1,5 +1,25 @@
 import type { Doc } from "@/lib/docs-types";
 
+// The ten UMA voters: wallets #11-20 of anvil's public mnemonic, so their keys
+// are already public, the same rule as wallets.ts (jay, 2026-12-17: "save the
+// information about the voter's wallet and private key to the docs"). Local
+// chain only; `pnpm fund:voters` gives them their UMA.
+const UMA_VOTERS: [string, string][] = [
+  ["0x71bE63f3384f5fb98995898A86B02Fb2426c5788", "0x701b615bbdfb9de65240bc28bd21bbc0d996645a3dd57e7b12bc2bdf6f192c82"],
+  ["0xFABB0ac9d68B0B445fB7357272Ff202C5651694a", "0xa267530f49f8280200edf313ee7af6b827f2a8bce2897751d06a843f644967b1"],
+  ["0x1CBd3b2770909D4e10f157cABC84C7264073C9Ec", "0x47c99abed3324a2707c28affff1267e45918ec8c3f20b8aa892e8b065d2942dd"],
+  ["0xdF3e18d64BC6A983f673Ab319CCaE4f1a57C7097", "0xc526ee95bf44d8fc405a158bb884d9d1238d99f0612e9f33d006bb0789009aaa"],
+  ["0xcd3B766CCDd6AE721141F452C550Ca635964ce71", "0x8166f546bab6da521a8369cab06c5d2b9e46670292d85c875ee9ec20e84ffb61"],
+  ["0x2546BcD3c84621e976D8185a91A922aE77ECEc30", "0xea6c44ac03bff858b476bba40716402b03e41b8e97e276d1baec7c37d42484a0"],
+  ["0xbDA5747bFD65F08deb54cb465eB87D40e51B197E", "0x689af8efa8c651a91ad287602527f3af2fe9f6501a7ac4b061667b5a93e037fd"],
+  ["0xdD2FD4581271e230360230F9337D5c0430Bf44C0", "0xde9be858da4a475276426320d5e9262ecfc3ba460bfac56360bfa6c4c28b4ee0"],
+  ["0x8626f6940E2eb28930eFb4CeF49B2d1F2C9C1199", "0xdf57089febbacf7ba0bc227dafbffa9fc08a93fdc68e1e42411a14efcf23656e"],
+  ["0x09DB0a93B389bEF724429898f539AEB7ac2Dd55f", "0xeaa861a9a01391ed3d587d8a5a84ca56ee277629a8b02c22093a419bf240e65d"],
+];
+
+const voterRows = (label: string) =>
+  UMA_VOTERS.map(([address, key], i) => [`${label} ${i + 1}`, `\`${address}\``, `\`${key}\``]);
+
 // Ported from the old /how-to page, which this replaces. Screenshots keep their
 // original /how-to/*.png paths in public/.
 export const howTo: Doc = {
@@ -39,7 +59,19 @@ export const howTo: Doc = {
               },
             },
             {
-              note: "These keys are public, so they only hold value on a local anvil chain or the Jayverse devnet. Never send real funds to them. Staging (Sepolia) derives its demo wallets from a private mnemonic, so the keys above do not match the wallets there.",
+              p: "The local chain also has ten **UMA voters**, listed under *UMA voters* in the wallet selector. Each one holds 10,000 UMA test tokens and 100 ETH for gas. When an answer on a UMA market is disputed, switch to a voter and cast its vote on the market page. They are wallets #11–20 of the same public mnemonic:",
+            },
+            {
+              table: {
+                head: ["Wallet", "Address", "Private key"],
+                rows: voterRows("UMA Voter"),
+              },
+            },
+            {
+              p: "To see the balance in MetaMask, add the UMA test token `0xc00F1d7E535D83404587437738974A8762bE266a`. On a brand-new local chain, run `pnpm fund:voters` to hand out the tokens again. Each voter counts as one vote, whatever its balance; on real UMA, votes are weighted by staked tokens.",
+            },
+            {
+              note: "These keys are public, so they only hold value on a local anvil chain or the Jayverse devnet. Never send real funds to any of these wallets. Staging (Sepolia) derives its demo wallets from a private mnemonic, so the keys above do not match the wallets there.",
             },
           ],
         },
@@ -146,7 +178,19 @@ export const howTo: Doc = {
               },
             },
             {
-              note: "이 키들은 누구나 아는 공개 키라서 로컬 anvil 체인과 Jayverse devnet에서만 의미가 있습니다. 실제 자금은 절대 보내지 마세요. 스테이징(Sepolia)의 데모 지갑은 비공개 니모닉에서 나오므로 위 키와 맞지 않습니다.",
+              p: "로컬 체인에는 **UMA 투표자** 지갑도 열 개 있습니다. 지갑 선택기의 *UMA 투표자* 아래에 나오며, 각각 UMA 테스트 토큰 10,000개와 가스비로 쓸 100 ETH를 갖고 있습니다. UMA 마켓의 답에 이의가 제기되면 투표자 지갑으로 바꾼 뒤 마켓 페이지에서 투표하세요. 위와 같은 공개 니모닉의 #11–20번 지갑입니다.",
+            },
+            {
+              table: {
+                head: ["지갑", "주소", "개인 키"],
+                rows: voterRows("UMA 투표자"),
+              },
+            },
+            {
+              p: "MetaMask에서 잔액을 보려면 UMA 테스트 토큰 `0xc00F1d7E535D83404587437738974A8762bE266a`를 추가하세요. 로컬 체인을 완전히 새로 띄웠다면 `pnpm fund:voters`를 실행해 토큰을 다시 나눠 줍니다. 투표자는 잔액과 상관없이 지갑 하나가 한 표입니다. 실제 UMA에서는 스테이킹한 토큰이 많을수록 표가 커집니다.",
+            },
+            {
+              note: "이 키들은 누구나 아는 공개 키라서 로컬 anvil 체인과 Jayverse devnet에서만 의미가 있습니다. 위의 어떤 지갑으로도 실제 자금은 절대 보내지 마세요. 스테이징(Sepolia)의 데모 지갑은 비공개 니모닉에서 나오므로 위 키와 맞지 않습니다.",
             },
           ],
         },

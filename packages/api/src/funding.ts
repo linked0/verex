@@ -30,6 +30,7 @@ import { getAddress, isAddress, parseUnits, formatUnits } from "viem";
 import type { Address } from "@verex/sdk";
 import { prisma } from "./db";
 import { account, loadChain } from "./chain";
+import { DEMO_WALLET_RANGE, isDemoWallet } from "./demo-wallets";
 
 const STRIPE_API = "https://api.stripe.com/v1";
 export const MIN_DEPOSIT_USD = 1;
@@ -64,8 +65,8 @@ export function resolveFundingUser(req: { accountIndex?: number; address?: strin
     return getAddress(req.address);
   }
   const index = Number(req.accountIndex);
-  if (!Number.isInteger(index) || index < 1 || index > 9) {
-    throw httpError("accountIndex must be 1..9 (the operator does not fund via Stripe), or send an address", 400);
+  if (!isDemoWallet(index)) {
+    throw httpError(`accountIndex must be ${DEMO_WALLET_RANGE} (the operator does not fund via Stripe), or send an address`, 400);
   }
   return account(index).address as Address;
 }

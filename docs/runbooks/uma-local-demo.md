@@ -24,7 +24,7 @@ loser's bond pays the winner.
 | | Local (this runbook) | Staging/prod ([uma-adapter.md](uma-adapter.md)) |
 |---|---|---|
 | Oracle | `MockOptimisticOracleV2` | UMA's real `OptimisticOracleV2` on Sepolia |
-| Verdicts | jury of demo wallets #1–5 | UMA's DVM (staked voters, ~2-day rounds) |
+| Verdicts | jury of the ten UMA voters (wallets #11–20); demo wallets #1–5 can vote too | UMA's DVM (staked voters, ~2-day rounds) |
 | Bond | **10 jUSD** — no whitelist, no WETH dance | 0.011 WETH (bond + final fee) |
 | Liveness | **5 minutes** | 1 hour |
 | Adapter | `UmaCtfAdapter` — **the same contract, byte for byte** | `UmaCtfAdapter` |
@@ -86,7 +86,12 @@ anvil &                                # chain on http://127.0.0.1:8545
 pnpm --filter @verex/api seed          # deploys backbone + MOCK oracle + adapter
 pnpm --filter @verex/api dev           # API → http://localhost:4000
 pnpm --filter @verex/web dev           # Web → http://localhost:3000
+pnpm fund:voters                       # 10,000 test UMA + gas for UMA Voters 1–10 (Sepolia fork only)
 ```
+
+The voters need this once per fork: `scripts/reset.sh` keeps their tokens, a brand-new fork
+doesn't have them. The mock still counts **one vote per wallet**, so the UMA balance is shown
+but doesn't weigh the vote. Addresses and keys: `/docs/how-to` on the site, section 1.
 
 The API must sign as the seeded operator: `packages/api/.env` needs
 `VEREX_OPERATOR_KEY` (mirrored from `packages/contracts/.env`). Symptom when it
@@ -117,7 +122,7 @@ you must be:
 | 1 | **Wallet #2** | **Propose YES** | state *Proposed*, 5:00 countdown starts |
 | 2 | **Wallet #1** | **Dispute this answer** (during the countdown) | state *Disputed*, jury rows appear |
 | 3 | **Wallet #1** | Vote **No** (the disputer backs itself) | your row shows "voted No" |
-| 4 | **Wallets #2, #3, #4, #5** | Vote **Yes** in each | tally 4–1 |
+| 4 | **UMA Voters 1–4** | Vote **Yes** in each | tally 4–1 |
 | 5 | anyone | **Finalize verdict** | verdict **Yes** |
 | 6 | anyone | **Copy the verdict on-chain (resolve)** | market resolves YES |
 

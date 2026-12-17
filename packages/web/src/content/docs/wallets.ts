@@ -115,7 +115,7 @@ export const wallets: Doc = {
               },
             },
             {
-              p: "The wallet picker shows demo wallets #1–5. Wallets #6–9 exist only in the API: they can place orders and vote on the UMA jury, but the picker does not list them.",
+              p: "The wallet picker shows demo wallets #1–5. Wallets #6–9 exist only in the API: they can place orders and vote on the UMA jury, but the picker does not list them. On a local chain it also lists ten UMA voters, wallets #11–20 of anvil's mnemonic; their addresses and keys are in How to use Verex, section 1.",
             },
           ],
         },
@@ -230,7 +230,7 @@ export const wallets: Doc = {
               },
             },
             {
-              p: "지갑 선택기에는 데모 지갑 #1–5만 나옵니다. #6–9는 API에만 있는 지갑으로, 주문을 내거나 UMA 배심원으로 투표할 수 있지만 선택기에는 보이지 않습니다.",
+              p: "지갑 선택기에는 데모 지갑 #1–5만 나옵니다. #6–9는 API에만 있는 지갑으로, 주문을 내거나 UMA 배심원으로 투표할 수 있지만 선택기에는 보이지 않습니다. 로컬 체인에서는 anvil 니모닉의 #11–20번인 UMA 투표자 열 개도 나오며, 주소와 키는 「Verex 사용법」 1번 항목에 있습니다.",
             },
           ],
         },

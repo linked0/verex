@@ -12,6 +12,7 @@
     "clean": "turbo run clean",
     "verex": "node packages/cli/dist/index.js",
     "fund:local": "bash scripts/fund-local.sh",
+    "fund:voters": "bash scripts/fund-uma-voters.sh",
     "aa:bundler": "bash scripts/aa-local.sh",
     "aa:libs": "bash scripts/aa-libs.sh"
   },

@@ -18,6 +18,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Separator } from "@/components/ui/separator";
 import { useLocale } from "@/components/LocaleProvider";
+import { demoWalletName } from "@/lib/uma-voters";
 import { useWallet } from "@/components/WalletProvider";
 import type { MessageKey } from "@/lib/i18n";
 import {
@@ -634,7 +635,7 @@ function CreateMarketInner() {
             <p className="rounded-md border border-no/30 bg-no/10 px-3 py-2 text-sm text-no">{error}</p>
           )}
           <p className="text-[11px] leading-relaxed text-muted-foreground">
-            {t("create.createdAs", { n: accountIndex })}
+            {t("create.createdAs", { wallet: demoWalletName(t, accountIndex) })}
           </p>
         </CardContent>
       </Card>

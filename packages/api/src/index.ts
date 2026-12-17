@@ -29,6 +29,7 @@ import {
   pendingRedeems,
   pendingRedeemsByAddress,
 } from "./resolve";
+import { DEMO_WALLET_RANGE, UMA_VOTER_INDEXES, isDemoWallet } from "./demo-wallets";
 import { umaLifecycle, umaPropose, umaDispute, umaVote, umaFinalize, type UmaAnswer } from "./uma-demo";
 import { startWorker } from "./worker";
 import {
@@ -184,6 +185,9 @@ app.get("/config", async () => {
       // True when the oracle is the demo mock whose DVM is a demo-wallet
       // jury — the web only offers propose/dispute/vote controls then.
       umaOracleMock: chain.umaOracleMock,
+      // The wallets that hold UMA test tokens (#11-20): the wallet menu and the
+      // jury list show them. Empty wherever they don't exist.
+      umaVoters: chain.umaOracleMock && IS_LOCAL_NODE ? UMA_VOTER_INDEXES : [],
       // For wallet_addEthereumChain (spec step 14); public values only — see
       // wallet-chain.ts for why the node's own RPC is served only on loopback.
       ...walletChainInfo(chain.chainId, IS_LOCAL_NODE ? RPC_URL : null),
@@ -202,6 +206,7 @@ app.get("/config", async () => {
       umaAvailable: false,
       umaAdapter: null,
       umaOracleMock: false,
+      umaVoters: [],
       chainName: null,
       rpcUrl: null,
       nativeSymbol: null,
@@ -740,8 +745,8 @@ app.get("/wallet/:index", async (req, reply) => {
   // shape to the router, and whichever registered first would swallow both.
   if (isAddress(raw)) return walletSummaryByAddress(getAddress(raw));
   const index = Number(raw);
-  if (!Number.isInteger(index) || index < 0 || index > 9) {
-    return reply.status(400).send({ error: "expected a demo-wallet index 0..9 or a 0x address" });
+  if (index !== 0 && !isDemoWallet(index)) {
+    return reply.status(400).send({ error: `expected 0, a demo-wallet index ${DEMO_WALLET_RANGE} or a 0x address` });
   }
   return walletSummary(index);
 });
@@ -750,8 +755,8 @@ app.get("/wallet/:index", async (req, reply) => {
 // the portfolio re-attach its status chips after a revisit.
 app.get("/wallet/:index/redeems", async (req, reply) => {
   const index = Number((req.params as { index: string }).index);
-  if (!Number.isInteger(index) || index < 1 || index > 9) {
-    return reply.status(400).send({ error: "index must be 1..9" });
+  if (!isDemoWallet(index)) {
+    return reply.status(400).send({ error: `index must be ${DEMO_WALLET_RANGE}` });
   }
   return { redeems: await pendingRedeems(index) };
 });
@@ -772,8 +777,8 @@ app.get("/wallet/:index/history", async (req, reply) => {
   const raw = (req.params as { index: string }).index;
   if (isAddress(raw)) return { history: await walletHistoryByAddress(getAddress(raw)) };
   const index = Number(raw);
-  if (!Number.isInteger(index) || index < 1 || index > 9) {
-    return reply.status(400).send({ error: "expected a demo-wallet index 1..9 or a 0x address" });
+  if (!isDemoWallet(index)) {
+    return reply.status(400).send({ error: `expected a demo-wallet index ${DEMO_WALLET_RANGE} or a 0x address` });
   }
   return { history: await walletHistory(index) };
 });
@@ -814,8 +819,8 @@ app.post("/faucet", async (req, reply) => {
       const r = await faucetTo(getAddress(address) as Address);
       return r;
     }
-    if (!Number.isInteger(accountIndex) || accountIndex! < 1 || accountIndex! > 9) {
-      return reply.status(400).send({ error: "accountIndex must be 1..9, or send an address" });
+    if (!isDemoWallet(accountIndex!)) {
+      return reply.status(400).send({ error: `accountIndex must be ${DEMO_WALLET_RANGE}, or send an address` });
     }
     const r = await faucet(accountIndex!);
     return r;

@@ -18,6 +18,7 @@ import { SmartAccountBadge } from "@/components/SmartAccountBadge";
 import { VerexWalletMenu } from "@/components/VerexWalletMenu";
 import type { MessageKey } from "@/lib/i18n";
 import { TRADE_FROM_MODES, isTradeFrom, type TradeFrom } from "@/lib/trading-account";
+import { voterNumber } from "@/lib/uma-voters";
 import { KNOWN_WALLETS, shortAddress } from "@/lib/wallets";
 
 const EXTERNAL_PREFIX = "ext:";
@@ -53,6 +54,7 @@ export function SiteNav() {
     tradeFrom,
     setTradeFrom,
     tradeFromOptions,
+    config,
     smartConfig,
     localWalletAddress,
     selectLocal,
@@ -120,6 +122,9 @@ export function SiteNav() {
           };
         })
       : [];
+
+  // Demo wallets that hold UMA test tokens; only a local chain has them.
+  const umaVoters = config?.umaVoters ?? [];
 
   const selectValue =
     wallet.kind === "external"
@@ -260,6 +265,15 @@ export function SiteNav() {
                 ))}
                 <option value={0}>{t("nav.operatorWalletShort")}</option>
               </optgroup>
+              {umaVoters.length > 0 && (
+                <optgroup label={t("nav.umaVotersShort")}>
+                  {umaVoters.map((i) => (
+                    <option key={i} value={i}>
+                      {t("nav.umaVoterShort", { n: voterNumber(i) ?? i })}
+                    </option>
+                  ))}
+                </optgroup>
+              )}
             </select>
             <select
               aria-label={t("nav.walletLabel")}
@@ -292,6 +306,15 @@ export function SiteNav() {
                 ))}
                 <option value={0}>{t("nav.operatorWallet")}</option>
               </optgroup>
+              {umaVoters.length > 0 && (
+                <optgroup label={t("nav.umaVoters")}>
+                  {umaVoters.map((i) => (
+                    <option key={i} value={i}>
+                      {t("nav.umaVoter", { n: voterNumber(i) ?? i })}
+                    </option>
+                  ))}
+                </optgroup>
+              )}
             </select>
             <SmartAccountBadge />
             <span className="hidden tabular-nums text-muted-foreground sm:inline">

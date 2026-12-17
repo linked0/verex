@@ -2,7 +2,8 @@
 
 // Wallet context. Three kinds of wallet:
 //
-//  · demo — an anvil account index (0..5; 0 = operator / admin) whose key the
+//  · demo — an anvil account index (0..5; 0 = operator / admin; 11..20 = the
+//    UMA voters, local chain only) whose key the
 //    API holds, persisted in localStorage `verex-account`. Unchanged: this
 //    keeps the trading loop one-click on the local chain.
 //  · external — a browser wallet found through EIP-6963 (MetaMask, Jayverse
@@ -28,6 +29,7 @@ import * as React from "react";
 import { getAddress, isAddress, type Address } from "viem";
 import { getConfig, getWallet, type ApiConfig, type WalletSummary } from "@/lib/api";
 import { useLocale } from "@/components/LocaleProvider";
+import { demoWalletName } from "@/lib/uma-voters";
 import { createLocalWallet, forgetLocalKey, hasLocalKey, importLocalKey, localAddress } from "@/lib/local-wallet";
 import { tradingPause } from "@/lib/preflight";
 import {
@@ -476,7 +478,8 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
 
   React.useEffect(() => {
     const saved = Number(readStorage(DEMO_KEY) ?? "1");
-    if (saved >= 0 && saved <= 5) lastDemoIndex.current = saved;
+    // 11..20 are the UMA voters (/config.umaVoters); only a local chain ever saved one.
+    if ((saved >= 0 && saved <= 5) || (saved >= 11 && saved <= 20)) lastDemoIndex.current = saved;
     setTradeFromMap(parseTradeFromMap(readStorage(TRADE_FROM_STORAGE)));
     const savedSelection = readSavedSelection();
     if (savedSelection?.kind === "external") {
@@ -715,7 +718,7 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
             const w = walletRef.current;
             if (w.kind === "external") return walletName(w.rdns);
             if (w.kind === "local") return t("nav.verexWallet", { address: shortAddress(w.address) });
-            return w.index === 0 ? t("nav.operatorWallet") : t("nav.demoWallet", { n: w.index });
+            return w.index === 0 ? t("nav.operatorWallet") : demoWalletName(t, w.index);
           })();
           setWalletError(t("wallet.connectFailed", { name, previous, reason }));
         }

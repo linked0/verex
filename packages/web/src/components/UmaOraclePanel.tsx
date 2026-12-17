@@ -25,6 +25,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { useWallet } from "@/components/WalletProvider";
 import { useLocale } from "@/components/LocaleProvider";
 import type { MessageKey } from "@/lib/i18n";
+import { voterNumber } from "@/lib/uma-voters";
 import {
   getUmaLifecycle,
   postUmaPropose,
@@ -36,7 +37,8 @@ import {
   type UmaLifecycle,
 } from "@/lib/api";
 
-const JURY = [1, 2, 3, 4, 5];
+/// The jury where there are no UMA voters.
+const DEMO_JURY = [1, 2, 3, 4, 5];
 
 function answerClass(a: UmaAnswer | null) {
   return a === "Yes" ? "text-yes" : a === "No" ? "text-no" : "text-muted-foreground";
@@ -61,8 +63,13 @@ export function UmaOraclePanel({
 
   // Oracle states and answers are API data, not copy — they get looked up as
   // labels so the wire values stay untouched.
+  const voterLabel = (i: number) => {
+    const n = voterNumber(i);
+    return n === null ? null : t("nav.umaVoter", { n });
+  };
   const walletLabel = (i: number) =>
-    i === 0 ? t("uma.walletOperator") : t("uma.walletDemo", { n: i });
+    i === 0 ? t("uma.walletOperator") : voterLabel(i) ?? t("uma.walletDemo", { n: i });
+  const walletNo = (i: number) => voterLabel(i) ?? t("uma.walletNo", { n: i });
   const stateLabel = (s: string) => t(`uma.state.${s}` as MessageKey);
   const answerLabel = (a: UmaAnswer | null | undefined) =>
     a ? t(`uma.answer.${a}` as MessageKey) : "";
@@ -124,6 +131,13 @@ export function UmaOraclePanel({
   const secondsLeft = o.expirationTime > 0 ? o.expirationTime - now : 0;
   const windowOpen = o.state === "Proposed" && secondsLeft > 0;
   const votedBy = new Map(o.ballots.map((b) => [b.voterIndex, b.answer]));
+  // With UMA voters around, they are the jury. A demo wallet can still vote, so
+  // it is listed once it has voted or is the wallet you act as.
+  const voters = o.voters ?? [];
+  const umaOf = new Map(voters.map((v) => [v.index, v.uma]));
+  const jury = voters.length
+    ? [...DEMO_JURY.filter((i) => i === accountIndex || votedBy.has(i)), ...voters.map((v) => v.index)]
+    : DEMO_JURY;
   const resolvedOnVerex = marketStatus === "RESOLVED";
   // The market's trading cutoff and the oracle's clock are independent — a
   // proposal before the cutoff is premature (the question isn't decided yet),
@@ -155,7 +169,7 @@ export function UmaOraclePanel({
               {o.proposerIndex === 0
                 ? ` ${t("uma.byOperator")}`
                 : o.proposerIndex
-                  ? ` ${t("uma.byWallet", { n: o.proposerIndex })}`
+                  ? ` ${voterLabel(o.proposerIndex) ?? t("uma.byWallet", { n: o.proposerIndex })}`
                   : ""}
             </span>
           )}
@@ -163,7 +177,7 @@ export function UmaOraclePanel({
             <span>
               {t("uma.disputedByPre")}
               <strong>
-                {o.disputerIndex ? t("uma.walletNo", { n: o.disputerIndex }) : t("uma.someone")}
+                {o.disputerIndex ? walletNo(o.disputerIndex) : t("uma.someone")}
               </strong>
               {t("uma.disputedByPost")}
             </span>
@@ -276,8 +290,9 @@ export function UmaOraclePanel({
                 <p className="text-muted-foreground">{t("uma.disputedBody")}</p>
                 {/* Everyone sees the whole tally; only the selected wallet can add to it. */}
                 <div className="space-y-1.5">
-                  {JURY.map((i) => {
+                  {jury.map((i) => {
                     const ballot = votedBy.get(i);
+                    const uma = umaOf.get(i);
                     const isYou = i === accountIndex;
                     return (
                       <div
@@ -287,9 +302,14 @@ export function UmaOraclePanel({
                         }`}
                       >
                         <span className="font-medium">
-                          {t("uma.walletNo", { n: i })}
+                          {walletNo(i)}
                           {isYou && (
                             <span className="ml-1.5 text-xs text-primary">{t("uma.you")}</span>
+                          )}
+                          {uma != null && (
+                            <span className="ml-1.5 text-xs font-normal tabular-nums text-muted-foreground">
+                              {t("uma.voterBalance", { amount: uma.toLocaleString(intl, { maximumFractionDigits: 0 }) })}
+                            </span>
                           )}
                         </span>
                         {ballot !== undefined ? (
@@ -330,6 +350,7 @@ export function UmaOraclePanel({
                     : votedBy.has(accountIndex)
                       ? t("uma.youHaveVoted", { wallet: walletLabel(accountIndex) })
                       : t("uma.youVoteAs", { wallet: walletLabel(accountIndex) })}
+                  {voters.length > 0 && ` ${t("uma.oneVoteEach")}`}
                 </p>
                 <Button
                   className="w-full"
