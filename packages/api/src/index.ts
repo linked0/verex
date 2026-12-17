@@ -73,7 +73,6 @@ import { walletChainInfo } from "./wallet-chain";
 import { registerPreflightGate, tradingPreflight } from "./preflight";
 import { registerCors } from "./cors-policy";
 import { categoryWhere, groupListWhere, marketListWhere } from "./market-visibility";
-import { notifyTelegram } from "./telegram-notify";
 
 const app = Fastify({ logger: true });
 
@@ -570,9 +569,6 @@ app.post("/trade", async (req, reply) => {
     if (r.fills.length === 0) {
       return reply.status(400).send({ error: "no liquidity at this price — try a smaller amount" });
     }
-    notifyTelegram(
-      `🔮 💱 Verex — trade: ${r.side} ${r.outcome} on ${body.slug} — ${r.totalJusd.toFixed(2)} jUSD (account #${body.accountIndex})`
-    );
     return {
       txHash: null, // settles asynchronously — poll jobId
       jobId: r.jobId,
@@ -864,17 +860,10 @@ app.register(async (scope) => {
   );
   scope.post("/webhooks/stripe", async (req, reply) => {
     try {
-      const r = await handleStripeWebhook(
+      return await handleStripeWebhook(
         req.body as Buffer,
         req.headers["stripe-signature"] as string | undefined,
       );
-      if (r.credited) {
-        notifyTelegram(
-          `🔮 💳 Verex — funded: ${r.credited.userId} +${r.credited.amount.toFixed(2)} jUSD` +
-            (r.txHash ? ` (minted ${r.txHash.slice(0, 10)}…)` : " — mint PENDING, will retry"),
-        );
-      }
-      return r;
     } catch (e: any) {
       req.log.error(e);
       return reply.status(e?.statusCode ?? 500).send({ error: e?.message ?? "webhook failed" });

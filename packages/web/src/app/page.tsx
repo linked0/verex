@@ -1,5 +1,4 @@
 import Link from "next/link";
-import { headers } from "next/headers";
 import {
   getCategories,
   getGroups,
@@ -18,7 +17,6 @@ import { CategoryTabs, categoryLabel } from "@/components/CategoryTabs";
 import { GroupCard } from "@/components/GroupCard";
 import { MarketCard } from "@/components/MarketCard";
 import { ProbChart } from "@/components/ProbChart";
-import { notifyHomeVisit } from "@/lib/visitor-notify";
 import { getLocale, getT } from "@/lib/i18n-server";
 import { intlLocale, type Translate } from "@/lib/i18n";
 
@@ -121,7 +119,6 @@ export default async function Home({
 }: {
   searchParams: { category?: string; q?: string };
 }) {
-  notifyHomeVisit(headers().get("x-forwarded-for")?.split(",")[0]?.trim() ?? "unknown");
   const t = getT();
   const intl = intlLocale(getLocale());
   const active = searchParams.category ?? "All";

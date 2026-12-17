@@ -48,7 +48,6 @@ env:
   DB_NAME: verex
   AR_REPO: verex
   VEREX_CHAIN_ID: "11155111"
-  TELEGRAM_CHAT_ID: "977346900"
 
 jobs:
   deploy:
@@ -169,8 +168,8 @@ jobs:
             --image "${{ steps.cfg.outputs.image }}" \
             --region "$REGION" --project "$PROJECT_ID" \
             --add-cloudsql-instances "${{ steps.cfg.outputs.conn_name }}" \
-            --set-secrets "DATABASE_URL=verex-database-url-${DB_NAME}:latest,VEREX_RPC_URL=verex-rpc-url-${DB_NAME}:latest,VEREX_OPERATOR_KEY=verex-operator-key-${DB_NAME}:latest,VEREX_DEMO_MNEMONIC=verex-demo-mnemonic-${DB_NAME}:latest,TELEGRAM_BOT_TOKEN=verex-telegram-bot-token-${DB_NAME}:latest" \
-            --set-env-vars "VEREX_CHAIN_ID=${VEREX_CHAIN_ID},TELEGRAM_CHAT_ID=${TELEGRAM_CHAT_ID}" \
+            --set-secrets "DATABASE_URL=verex-database-url-${DB_NAME}:latest,VEREX_RPC_URL=verex-rpc-url-${DB_NAME}:latest,VEREX_OPERATOR_KEY=verex-operator-key-${DB_NAME}:latest,VEREX_DEMO_MNEMONIC=verex-demo-mnemonic-${DB_NAME}:latest" \
+            --set-env-vars "VEREX_CHAIN_ID=${VEREX_CHAIN_ID}" \
             --allow-unauthenticated
           API_URL=$(gcloud run services describe "$SERVICE_API" \
             --region "$REGION" --project "$PROJECT_ID" --format='value(status.url)')
@@ -183,8 +182,8 @@ jobs:
           gcloud run deploy "$SERVICE_WEB" \
             --image "${{ steps.cfg.outputs.web_image }}" \
             --region "$REGION" --project "$PROJECT_ID" \
-            --set-env-vars "API_URL=${{ steps.api.outputs.url }},TELEGRAM_CHAT_ID=${TELEGRAM_CHAT_ID}" \
-            --set-secrets "TELEGRAM_BOT_TOKEN=verex-telegram-bot-token-${DB_NAME}:latest" \
+            --set-env-vars "API_URL=${{ steps.api.outputs.url }}" \
+            --clear-secrets \
             --allow-unauthenticated
           WEB_URL=$(gcloud run services describe "$SERVICE_WEB" \
             --region "$REGION" --project "$PROJECT_ID" --format='value(status.url)')

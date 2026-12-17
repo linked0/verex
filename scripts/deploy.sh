@@ -39,9 +39,6 @@ VEREX_CHAIN_ID=${VEREX_CHAIN_ID:-}       # unset = today's DB-only/trading-disab
 DEPLOY_TARGET=${DEPLOY_TARGET:-}         # staging|prod|devnet — which committed backbone entry in
                                           # packages/contracts/deployments.json seed.ts
                                           # uses; required whenever VEREX_CHAIN_ID is set
-TELEGRAM_CHAT_ID=${TELEGRAM_CHAT_ID:-}   # unset = Telegram trade/faucet/resolve notifications
-                                          # simply off; when set, requires the bot-token
-                                          # secret below to already exist
 SECRET_NAME="verex-database-url-${DB_NAME}" # per-DB secret so staging/prod don't collide
 AR_REPO=${AR_REPO:-verex}
 API_IMAGE="${REGION}-docker.pkg.dev/${PROJECT_ID}/${AR_REPO}/api:${DB_NAME}"
@@ -111,24 +108,6 @@ if [ -n "$VEREX_CHAIN_ID" ]; then
     "VEREX_DEMO_MNEMONIC=$(gcloud secrets versions access latest --secret="$MNEMONIC_SECRET")"
   )
   API_CHAIN_SECRETS=",VEREX_RPC_URL=${RPC_SECRET}:latest,VEREX_OPERATOR_KEY=${OPERATOR_SECRET}:latest,VEREX_DEMO_MNEMONIC=${MNEMONIC_SECRET}:latest"
-fi
-
-# --- Telegram notification secret (optional; unset TELEGRAM_CHAT_ID = feature simply off) ---
-# Same non-creating pattern as the chain secrets above: this script only reads
-# it. Create with: printf '%s' '<token from @BotFather>' |
-#   gcloud secrets create verex-telegram-bot-token-${DB_NAME} --replication-policy=automatic --data-file=-
-API_TELEGRAM_SECRET=""
-WEB_TELEGRAM_SECRET=""
-if [ -n "$TELEGRAM_CHAT_ID" ]; then
-  TG_SECRET="verex-telegram-bot-token-${DB_NAME}"
-  gcloud secrets describe "$TG_SECRET" >/dev/null 2>&1 \
-    || { echo "❌ $TG_SECRET missing — create it first (see comment above), then re-run"; exit 1; }
-  gcloud secrets add-iam-policy-binding "$TG_SECRET" \
-    --member="serviceAccount:$RUN_SA" --role=roles/secretmanager.secretAccessor >/dev/null
-  API_TELEGRAM_SECRET=",TELEGRAM_BOT_TOKEN=${TG_SECRET}:latest"
-  # The web service needs it too — the home page sends a "someone visited" ping
-  # (packages/web/src/lib/visitor-notify.ts), so it reads the same secret.
-  WEB_TELEGRAM_SECRET="TELEGRAM_BOT_TOKEN=${TG_SECRET}:latest"
 fi
 
 # --- Stripe funding secrets (optional; absent = funding endpoints answer 503) ---
@@ -217,7 +196,6 @@ echo "▶ Deploy $SERVICE_API"
 # 웹은 무상태라 2로 — 하나가 재시작 중일 때의 여유분 (jay, 2026-08-12).
 API_ENV_PAIRS=()
 [ -n "$VEREX_CHAIN_ID" ] && API_ENV_PAIRS+=("VEREX_CHAIN_ID=$VEREX_CHAIN_ID")
-[ -n "$TELEGRAM_CHAT_ID" ] && API_ENV_PAIRS+=("TELEGRAM_CHAT_ID=$TELEGRAM_CHAT_ID")
 # VEREX_WEB_URL — where Stripe sends the browser back after Checkout. Its
 # default is http://localhost:3000, which on Cloud Run would bounce a paying
 # user to their own machine, so it must be set explicitly whenever funding is
@@ -253,7 +231,7 @@ API_ENV_ARGS=()
 [ ${#API_ENV_PAIRS[@]} -gt 0 ] && API_ENV_ARGS=(--set-env-vars "^|^$(IFS='|'; echo "${API_ENV_PAIRS[*]}")")
 gcloud run deploy "$SERVICE_API" --image "$API_IMAGE" --region "$REGION" \
   --add-cloudsql-instances "$CONN_NAME" \
-  --set-secrets "DATABASE_URL=${SECRET_NAME}:latest${API_CHAIN_SECRETS}${API_TELEGRAM_SECRET}${API_STRIPE_SECRETS}${API_RELAYER_SECRET}" \
+  --set-secrets "DATABASE_URL=${SECRET_NAME}:latest${API_CHAIN_SECRETS}${API_STRIPE_SECRETS}${API_RELAYER_SECRET}" \
   "${API_ENV_ARGS[@]+"${API_ENV_ARGS[@]}"}" \
   --max-instances 1 \
   --allow-unauthenticated
@@ -261,13 +239,10 @@ API_URL=$(gcloud run services describe "$SERVICE_API" --region "$REGION" --forma
 
 # --- Deploy Web (API_URL is a RUNTIME env, no rebuild needed) ---
 echo "▶ Deploy $SERVICE_WEB"
-WEB_ENV_PAIRS=("API_URL=$API_URL")
-[ -n "$TELEGRAM_CHAT_ID" ] && WEB_ENV_PAIRS+=("TELEGRAM_CHAT_ID=$TELEGRAM_CHAT_ID")
-WEB_SECRET_ARGS=()
-[ -n "$WEB_TELEGRAM_SECRET" ] && WEB_SECRET_ARGS=(--set-secrets "$WEB_TELEGRAM_SECRET")
+# --clear-secrets: the web uses none, and a secret an older deploy set stays until it is cleared.
 gcloud run deploy "$SERVICE_WEB" --image "$WEB_IMAGE" --region "$REGION" \
-  --set-env-vars "$(IFS=,; echo "${WEB_ENV_PAIRS[*]}")" \
-  "${WEB_SECRET_ARGS[@]+"${WEB_SECRET_ARGS[@]}"}" \
+  --set-env-vars "API_URL=$API_URL" \
+  --clear-secrets \
   --max-instances 2 \
   --allow-unauthenticated
 WEB_URL=$(gcloud run services describe "$SERVICE_WEB" --region "$REGION" --format='value(status.url)')
