@@ -164,15 +164,15 @@ const MARKETS: SeedMarket[] = [
     closesAt: "2027-12-31T23:59:59Z",
   },
   {
-    slug: "kr-world-cup-quarterfinals-2026",
-    title: "Will South Korea reach the 2026 World Cup quarterfinals?",
+    slug: "kr-world-cup-quarterfinals-2030",
+    title: "Will South Korea reach the 2030 World Cup quarterfinals?",
     description:
-      "Resolves YES if the South Korean national team plays in a quarterfinal match of the 2026 FIFA World Cup.",
+      "Resolves YES if the South Korean national team plays in a quarterfinal match of the 2030 FIFA World Cup.",
     category: "Sports",
     imageUrl: "https://live.staticflickr.com/65535/52521280235_977d7b8e77_b.jpg",
     yesPrice: 0.31,
     displayVolume: 2_810_000,
-    closesAt: "2026-07-10T00:00:00Z",
+    closesAt: "2030-07-01T00:00:00Z",
   },
   {
     slug: "eth-above-10k-2026",
@@ -199,28 +199,28 @@ const MARKETS: SeedMarket[] = [
     closesAt: "2026-12-31T23:59:59Z",
   },
   {
-    slug: "fed-rate-below-3-dec-2026",
-    title: "Will the Fed funds rate be below 3% in December 2026?",
+    slug: "fed-rate-below-3-dec-2027",
+    title: "Will the Fed funds rate be below 3% in December 2027?",
     description:
-      "Resolves YES if the upper bound of the federal funds target range is below 3.00% after the December 2026 FOMC meeting.",
+      "Resolves YES if the upper bound of the federal funds target range is below 3.00% after the December 2027 FOMC meeting.",
     category: "Economics",
     imageUrl:
       "https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcR9io1IdJzK1lJW8F860vDWZhE7ucMeEvQskuI3y0tlqDtkH_5ecaYZm5A&s=10",
     yesPrice: 0.36,
     displayVolume: 4_070_000,
-    closesAt: "2026-12-16T20:00:00Z",
+    closesAt: "2027-12-01T00:00:00Z",
   },
   {
-    slug: "ai-imo-gold-2026",
-    title: "Will an AI system win an IMO gold medal in 2026?",
+    slug: "ai-imo-gold-2027",
+    title: "Will an AI system win an IMO gold medal in 2027?",
     description:
-      "Resolves YES if an AI system achieves a gold-medal score at the 2026 International Mathematical Olympiad under organizer-sanctioned evaluation.",
+      "Resolves YES if an AI system achieves a gold-medal score at the 2027 International Mathematical Olympiad under organizer-sanctioned evaluation.",
     category: "Tech & Science",
     imageUrl:
       "https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcT9WR-GNfOIdDzOBanEbWGDSy80hok9HldfjfI7VNQjtsbLTudj-dhB30za&s=10",
     yesPrice: 0.71,
     displayVolume: 3_450_000,
-    closesAt: "2026-07-20T00:00:00Z",
+    closesAt: "2027-07-10T00:00:00Z",
   },
   {
     slug: "humanoid-robot-100k-units-2026",
@@ -282,17 +282,17 @@ type SeedGroup = {
 // the group is the DB wrapper. Original questions, clean-room.
 const GROUPS: SeedGroup[] = [
   {
-    slug: "mlb-home-run-derby-2026",
-    title: "Who will win the 2026 MLB Home Run Derby?",
+    slug: "mlb-home-run-derby-2027",
+    title: "Who will win the 2027 MLB Home Run Derby?",
     description:
-      "Resolves to the player who wins the 2026 MLB Home Run Derby at All-Star week. 'The field' covers any player not listed.",
+      "Resolves to the player who wins the 2027 MLB Home Run Derby at All-Star week. 'The field' covers any player not listed.",
     category: "Sports",
-    closesAt: "2026-07-13T22:00:00Z",
+    closesAt: "2027-07-12T22:00:00Z",
     displayVolume: 1_870_000,
     question: (label) =>
       label === "The field"
-        ? "Will a player not listed here win the 2026 MLB Home Run Derby?"
-        : `Will ${label} win the 2026 MLB Home Run Derby?`,
+        ? "Will a player not listed here win the 2027 MLB Home Run Derby?"
+        : `Will ${label} win the 2027 MLB Home Run Derby?`,
     outcomes: [
       { key: "aaron-judge", label: "Aaron Judge", prob: 0.24 },
       { key: "shohei-ohtani", label: "Shohei Ohtani", prob: 0.2 },
@@ -304,17 +304,17 @@ const GROUPS: SeedGroup[] = [
     ],
   },
   {
-    slug: "world-series-champion-2026",
-    title: "Who will win the 2026 World Series?",
+    slug: "world-series-champion-2027",
+    title: "Who will win the 2027 World Series?",
     description:
-      "Resolves to the team that wins the 2026 World Series. 'The field' covers any team not listed.",
+      "Resolves to the team that wins the 2027 World Series. 'The field' covers any team not listed.",
     category: "Sports",
-    closesAt: "2026-11-05T00:00:00Z",
+    closesAt: "2027-11-05T00:00:00Z",
     displayVolume: 4_930_000,
     question: (label) =>
       label === "The field"
-        ? "Will a team not listed here win the 2026 World Series?"
-        : `Will the ${label} win the 2026 World Series?`,
+        ? "Will a team not listed here win the 2027 World Series?"
+        : `Will the ${label} win the 2027 World Series?`,
     outcomes: [
       { key: "dodgers", label: "Los Angeles Dodgers", prob: 0.22 },
       { key: "yankees", label: "New York Yankees", prob: 0.16 },
@@ -327,17 +327,17 @@ const GROUPS: SeedGroup[] = [
     ],
   },
   {
-    slug: "time-person-of-year-2026",
-    title: "Who will be TIME Person of the Year 2026?",
+    slug: "time-person-of-year-2027",
+    title: "Who will be TIME Person of the Year 2027?",
     description:
-      "Resolves to TIME magazine's announced Person of the Year for 2026. 'The field' covers anyone not listed.",
+      "Resolves to TIME magazine's announced Person of the Year for 2027. 'The field' covers anyone not listed.",
     category: "Culture",
-    closesAt: "2026-12-10T00:00:00Z",
+    closesAt: "2027-12-01T00:00:00Z",
     displayVolume: 640_000,
     question: (label) =>
       label === "The field"
-        ? "Will someone not listed here be named TIME Person of the Year 2026?"
-        : `Will ${label} be named TIME Person of the Year 2026?`,
+        ? "Will someone not listed here be named TIME Person of the Year 2027?"
+        : `Will ${label} be named TIME Person of the Year 2027?`,
     outcomes: [
       { key: "trump", label: "Donald Trump", prob: 0.18 },
       { key: "altman", label: "Sam Altman", prob: 0.15 },

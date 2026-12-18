@@ -9,7 +9,7 @@
 #
 # What it does, in order:
 #   0. Guards, read-only: the operator is not the staging operator (spec §9 D2, refused even on a
-#      local fork) and, on a non-loopback RPC, is EXPECTED_OPERATOR (the prod operator: the
+#      local rehearsal chain) and, on a non-loopback RPC, is EXPECTED_OPERATOR (the prod operator: the
 #      deployer becomes exchange A's permanent admin, so it must be the key verex-api-prod signs
 #      with); eth_chainId is 313370; the recorded devnet exchange has no code (else --force);
 #      the collateral and the Safe 1.3.0 singleton + fallback handler have code; the operator has
@@ -25,7 +25,8 @@
 #   5. Code at every new address, and the wiring read back from the chain.
 #   6. A summary: the addresses and what to set next.
 #   --dry-run runs 0 and forge's simulation of 1 (no --broadcast), then stops: step 3 needs
-#   exchange A on chain, so the whole path is rehearsed on a local fork instead (runbook §11).
+#   exchange A on chain, so the whole path is rehearsed on a plain local anvil instead (runbook
+#   §11.3; never a fork of the devnet, which froze its node twice).
 #
 # The key: VEREX_OPERATOR_KEY, from the environment only, never a CLI argument. forge gets it
 # through its own environment and its output is redacted; this script never prints it. On the
@@ -75,7 +76,7 @@ operator_refusal() {
   local op="$1" loopback="$2" expected="$3"
   if same_addr "$op" "$STAGING_OPERATOR"; then
     echo "the operator is the STAGING operator $STAGING_OPERATOR: it must never sign on chain $DEVNET_CHAIN_ID (spec §9 D2)," \
-      "not even on a local fork, where a 313370 signature is just as valid on the real devnet." \
+      "not even on a local rehearsal chain, where a 313370 signature is just as valid on the real devnet." \
       "Use the prod operator's key (Secret Manager verex-operator-key-verex_prod), or a throwaway key for a rehearsal."
     return 1
   fi
@@ -247,7 +248,7 @@ main() {
     ok "simulation ok ($((SECONDS - ts))s); the addresses above are predictions for nonce $n_latest"
     say "Dry run done ($((SECONDS - t0))s): guards passed, DeployCTF simulates."
     echo "  Not simulated: DeploySmartWallets.s.sol, which needs exchange A on chain. Rehearse the whole"
-    echo "  path on a local fork first (runbook docs/runbooks/deploy.md §11), then run without --dry-run."
+    echo "  path on a plain local anvil first (runbook docs/runbooks/deploy.md §11.3), then run without --dry-run."
     return 0
   fi
   local jusd ctf exA
@@ -368,15 +369,15 @@ self_test() {
     else failed=$((failed + 1)); echo "FAIL  $2: wanted $1, got $got${r:+ ($r)}"; fi
   }
   t refuse "staging operator on the real devnet" "$STAGING_OPERATOR" 0
-  t refuse "staging operator on a local fork" "$STAGING_OPERATOR" 1
+  t refuse "staging operator on a local chain" "$STAGING_OPERATOR" 1
   t refuse "staging operator, lower case" "$(lower "$STAGING_OPERATOR")" 1
   t refuse "staging operator, upper-case hex" "0xABDB93C5642F3342D5195FCF8C1A735E32266D8B" 0
   t ok "prod operator on the real devnet" "$PROD_OPERATOR" 0
   t ok "prod operator, lower case" "$(lower "$PROD_OPERATOR")" 0
-  t ok "prod operator on a local fork" "$PROD_OPERATOR" 1
+  t ok "prod operator on a local chain" "$PROD_OPERATOR" 1
   t refuse "another key on the real devnet" "$throwaway" 0
   t refuse "anvil #0 on the real devnet" "$anvil0" 0
-  t ok "throwaway key on a local fork" "$throwaway" 1
+  t ok "throwaway key on a local chain" "$throwaway" 1
 
   # End to end: main with the staging operator must die at the guard, before any request.
   r="$(

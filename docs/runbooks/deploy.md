@@ -327,8 +327,11 @@ REST release is what takes effect, but the checked-in file should mirror it.
 
 Production (`verex-api-prod`, `verex.jaylabs.xyz`) runs on the Jayverse devnet, chain
 `313370` (RPC `https://devnet.jaylabs.xyz/rpc`), a resettable fork of Sepolia. A reset wipes
-every contract Verex deployed there. Sepolia's own contracts survive it: the Jayverse jUSD
-`0x3090…19a6`, Safe 1.3.0, the 7702 DeleGator and DelegationManager, EntryPoint v0.7.
+every contract Verex deployed there. Sepolia's own contracts survive it: Safe 1.3.0, the 7702
+DeleGator and DelegationManager, EntryPoint v0.7. The Jayverse jUSD `0x3090…19a6` is **not** one
+of them: Jayverse deployed it on the devnet itself (`token` group in jayverse-devnet's
+`deployments/devnet.json`), and public Sepolia has no code there (checked 2026-12-18). If a reset
+takes it, the script's collateral guard stops at step 0.
 `scripts/devnet-redeploy.sh` puts Verex back (spec `docs/tasks/details/dec-02-smart-wallets-spec.md`
 §9, P3-DEPLOY): a new ConditionalTokens + exchange A on the Jayverse jUSD, then exchange B,
 SafeApprovals and the VerexSafeFactory F, all deployed and administered by the **prod operator**
@@ -361,23 +364,40 @@ recorded exchange that still has code, unless `--force`.
   production first (`./scripts/prod-down.sh`) and bring it back with `./scripts/prod-up.sh` before
   §11.6, because `deploy.sh`'s migrate needs the database running.
 
-### 11.3 Rehearse on a local fork (nothing reaches 313370)
+### 11.3 Rehearse on a plain local anvil (nothing reaches 313370)
 
-Use a throwaway key, never the prod key: a transaction signed for chain 313370 on the fork is
-just as valid on the real devnet.
+**Never fork the devnet for this.** `anvil --fork-url https://devnet.jaylabs.xyz/rpc` sends the
+devnet's own node a burst of state reads (balances, code, storage) for everything the rehearsal
+touches, and twice its node froze right after one (2026-12-16 and 2026-12-18; both restarted with
+jayverse-devnet's `scripts/safe-restart.sh`). Rehearse on a plain anvil with chain id 313370 instead, and copy in
+the only three contracts the script needs: the Jayverse jUSD (it exists only on the devnet), and
+the Safe 1.3.0 L2 singleton and fallback handler. That's three `eth_getCode` reads from the
+devnet and nothing else.
+
+Use a throwaway key, never the prod key: a transaction signed for chain 313370 on the local
+chain is just as valid on the real devnet.
 
 ```bash
-anvil --fork-url https://devnet.jaylabs.xyz/rpc --port 8546 --chain-id 313370 &   # note its pid
+anvil --port 8546 --chain-id 313370 --silent &   # plain chain, no fork; note its pid
+L=http://127.0.0.1:8546
+for a in 0x3090fb4F937B7E45A721Fe030db37df2b6C619A6 \
+         0x3E5c63644E683549055b9Be8653de26E0B4CD36E \
+         0xf48f2B2d2a534e402487b3ee7C18c33Aec0Fe5e4; do   # jUSD, Safe L2 1.3.0, fallback handler
+  cast rpc anvil_setCode "$a" "$(cast code "$a" --rpc-url https://devnet.jaylabs.xyz/rpc)" --rpc-url $L
+done
 cast wallet new                                   # throwaway address + key
-cast rpc anvil_setBalance <throwaway address> 0x56BC75E2D63100000 --rpc-url http://127.0.0.1:8546   # 100 ETH
-VEREX_OPERATOR_KEY=<throwaway key> ./scripts/devnet-redeploy.sh --rpc http://127.0.0.1:8546 --no-record --dry-run
-VEREX_OPERATOR_KEY=<throwaway key> ./scripts/devnet-redeploy.sh --rpc http://127.0.0.1:8546 --no-record
+cast rpc anvil_setBalance <throwaway address> 0x56BC75E2D63100000 --rpc-url $L   # 100 ETH
+VEREX_OPERATOR_KEY=<throwaway key> ./scripts/devnet-redeploy.sh --rpc $L --no-record --dry-run
+VEREX_OPERATOR_KEY=<throwaway key> ./scripts/devnet-redeploy.sh --rpc $L --no-record
 kill <anvil pid>
 ```
 
 On a loopback RPC the operator may be any key except the staging operator `0xABDB…6d8B`, which is
 refused everywhere (§9 D2). `--no-record` leaves `deployments.json` alone. A good run ends with
-every step-5 check ✓ and the address summary (2026-12-14 rehearsal: about 3 s).
+every step-5 check ✓ and the address summary (2026-12-18 rehearsal: 4 s). Two things look odd
+and are expected: the guard warns that `DELEGATOR_7702`, `DELEGATION_MANAGER` and
+`MULTISEND_CALL_ONLY_130` have no code (the API needs them at runtime, this deploy doesn't), and
+jUSD's symbol prints empty (only its code was copied, not its storage).
 
 ### 11.4 The redeploy (jay's go)
 
