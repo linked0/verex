@@ -58,6 +58,8 @@ wave 2 UMA work at [2026-08-05](../history/2026-08-05-verex-history.md) /
 
 **Smart wallets, all three designs (built 2026-12-02, committed 2026-12-03).** (A) EIP-7702 at the same address, P1/P2/P4/P5; (B) a Polymarket-style Safe, signature type 2; (C) an ERC-4337 account with an ERC-1271 order type on a second exchange, B. Commit `c49676e` on `claude/verex-smart-wallets`, stacked on phase 1 (PR #30); rabbit P4 `a7c7338` is on rabbit main, jayverse-wallet P5 `99c16d9` on its main. Coinbase Wallet in the dropdown (`4cc5fc1`) and the 7702 off hint (`732e9b1`) followed on `claude/verex-coinbase-wallet` (committed 2026-12-14). The verex branches are not pushed yet. Spec: `docs/tasks/details/dec-02-smart-wallets-spec.md` (§0 waves, §8 rules, §9 P3).
 
+**Queued 2026-12-18 — agent orders (type 4): close four gaps before real money.** Type 4 (an agent key signs, the owner's account is the maker) has been on main since `71f1659` and `fc6be47` (2026-12-16), and P3 redeployed the exchanges from main on 2026-12-18. The flow is sound; what is missing is listed in **[W8](#w8)**: revoking an agent must end its old orders on chain, one shared table of cap cases for the API and the exchange, a doc for outside agents, and a code audit. The contract fixes cost a redeploy, so they go into one redeploy before real money. Rabbit's half (a scheduler that survives restarts, an agent key per owner) is in alice `docs/tasks/plan-rabbit-trading-agent-owner-account.md` §9. Log: [2026-12-18](../history/2026-12-18.md).
+
 **Active since 2026-12-01 — wallet dropdown: MetaMask first, then Jayverse Wallet.** jay asked to add
 MetaMask and the Jayverse Wallet extension (`~/work/jayverse-wallet`) to the web's wallet dropdown, so a
 visitor can trade from a wallet verex does not hold (W6 already accepts such orders). Branch
@@ -114,13 +116,14 @@ Structural drift from the original design (supersedes design doc §7's target la
 
 **Legend:** ✅ done · ◐ partial · ❌ / ⬜ not started · ⛔ blocking.
 
-## Next-work queue — 3 active (J2) · 4 candidates <a id="queue"></a>
+## Next-work queue — 3 active (J2) · 4 candidates · 1 before real money <a id="queue"></a>
 <sub>[↑ TOC](#toc)</sub>
 
 > **Why now / Gate / Done when** per item, as in the archived plan. "Done when" is a verification
 > gate — a task is not done because code exists, it is done when the stated check passes.
 > Estimates are focused-work days (AI-assisted), §1.4 style. **W1, W6 and W7 are committed** —
-> they are verex's share of the J2 track. W2–W5 remain a menu.
+> they are verex's share of the J2 track. W2–W5 remain a menu. **W8** (added 2026-12-18) is not
+> a menu item: it must land before the exchange holds real money.
 
 ### 0) `(you)` P0 — pick the next task ✅ **closed 2026-08-21** <a id="p0"></a>
 
@@ -290,7 +293,73 @@ returning and `updateMany` writing `CONFIRMED` could let a retry send a second `
 **Done when:** the checker flags a deliberately-introduced mismatch and is silent on a clean
 staging DB; the replay window has a test saying what the exchange actually does.
 
-### 8) ~~S7–S8 AA / cross-chain, Stripe onboarding, `packages/mcp-server`~~ — **not queued**
+### 8) W8 — agent orders (type 4): close four gaps before real money · **queued 2026-12-18** · ~1–2d + the audit <a id="w8"></a>
+
+**Why now:** type 4 lets an agent key sign buys for the owner's own account, up to a cap the owner
+set with `setAgent(agent, cap, expiry)` (`mixins/Signatures.sol`). The exchange counts every fill
+against the cap (`_spendAgentLimit`, called from `_performOrderChecks` in `mixins/Trading.sol`), and
+API intake keeps orders off the book that the cap can't cover (`packages/api/src/agent-orders.ts`).
+It has been on main since `71f1659` and `fc6be47` (2026-12-16). The flow is sound and matches what
+production exchanges do (Hyperliquid's API wallets, dYdX's permissioned keys). Four gaps remain.
+**The exchange is not upgradeable,** so every contract fix costs a redeploy: open orders parked, and
+every maker approves the new exchange again. Bundle 8a and anything 8d finds into **one** redeploy,
+before real money and not after. The discussion behind this list is in alice
+`docs/tasks/plan-rabbit-trading-agent-owner-account/limited-key-and-7710-flow.md` §5a.
+**Gate:** 8a needs one design pick (below). 8d needs jay to choose the reviewer. 8b and 8c have none.
+**Order:** pick 8a's design → 8a and 8b together → 8c → 8d on the final diff → one redeploy.
+
+**8a. Revoking an agent ends its old orders on chain.**
+- *Today:* `setAgent(agent, 0, …)` clears the limit, and `verifyAgentSignature` refuses while
+  `remaining == 0`. But nothing marks the agent's signed orders as dead. Approving the same agent
+  again brings back every one that is unexpired and unfilled. Only the operator can fill
+  (`fillOrder`, `fillOrders` and `matchOrders` are `onlyOperator`), so an old order needs a stale
+  book row or a bug to reach the chain, but the chain doesn't rule it out. Today only rabbit guards
+  against it: its approval panel cancels the agent's waiting orders before approving again and
+  refuses if it can't. The chain's own tool, the maker's `incrementNonce`, also kills the owner's
+  own orders.
+- *Fix:* a counter per (maker, agent) that every revoke (cap 0) bumps. The `Order` struct is fixed,
+  so pick one of two designs before coding. Neither has been tried yet:
+  1. The agent signs the order hash together with the counter, and `verifyAgentSignature` checks
+     that. The struct stays the same; the SDK's agent signing changes.
+  2. For type 4, `order.nonce` must equal the agent counter instead of the maker's nonce (today
+     `isValidNonce(order.maker, order.nonce)` in `_validateOrder` checks the maker's for every
+     type). The signing stays the same; the meaning of the nonce field depends on the signature
+     type.
+- *Done when:* a test signs an agent order, revokes, approves the same agent again, and the fill
+  reverts; the owner's own type-0 orders still fill; every existing contract test passes unedited.
+
+**8b. One table of cap cases for both checks.**
+- *Today:* the cap is enforced twice: at intake (`agent-orders.ts`, tested in
+  `packages/api/test/agent-orders*.test.ts`) and at the fill (`VerexExchangeAgent.t.sol`). Each side
+  has its own tests, so one side can change its rule and the other side's tests still pass.
+- *Fix:* one shared list of the rules both must agree on: buys only, amount ≤ remaining, expiry, a
+  revoked agent gets nothing, and 8a's counter. Each case gives an input and "accept" or "refuse".
+  Store it as a JSON file that vitest imports and Foundry reads with `vm.parseJson`. That file's
+  folder must be added to the `fs_permissions` read list in `packages/contracts/foundry.toml`,
+  which today allows only the CTF artifacts and `out`.
+- *Done when:* moving one boundary in either the contract or the API makes the other side's suite
+  fail.
+
+**8c. Document type 4 for outside agents.**
+- *Today:* type 4 is Verex's own format, documented only in code comments.
+- *Fix:* `docs/features/agent-orders.md`, linked from the features README. It covers:
+  - what the owner sends (`setAgent`, cap, expiry);
+  - how the agent signs (maker = owner, signer = agent, `signatureType` 4);
+  - what intake refuses (sells, and committed orders that add up past the cap);
+  - how the agent cancels and how the owner revokes;
+  - what 8a's counter changes.
+- *Done when:* an agent written from the doc alone places an order, cancels it and loses its
+  approval on a local chain, without reading verex's source.
+
+**8d. A code audit of the exchange change.**
+- *Today:* the "audits" in verex's docs are roadmap reviews, not code audits.
+- *Scope:* the type-4 diff (`71f1659` plus 8a), the fill path through `_performOrderChecks`, and
+  `setAgent`.
+- *Gate:* jay picks the reviewer: an outside firm, or a second review that is independent of the
+  author.
+- *Done when:* every finding is fixed or accepted in writing before the redeploy.
+
+### 9) ~~S7–S8 AA / cross-chain, Stripe onboarding, `packages/mcp-server`~~ — **not queued**
 
 > Real roadmap steps with no code ([V4](../features/README.md#v4)), listed so a cold session does
 > not mistake their absence for an oversight. **`packages/mcp-server` left this list on 2026-08-21**
