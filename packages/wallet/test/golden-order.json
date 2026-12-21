@@ -1,0 +1,22 @@
+{
+  "why": "One fixed order and its signature. A copy of this package that signs anything else is signing a different message. The key is a throwaway written here on purpose.",
+  "privateKey": "0x1111111111111111111111111111111111111111111111111111111111111111",
+  "domain": {
+    "chainId": 31337,
+    "verifyingContract": "0x5FbDB2315678afecb367f032d93F642f64180aa3"
+  },
+  "terms": {
+    "tokenId": "123456789012345678901234567890",
+    "side": "BUY",
+    "amount": 12.5,
+    "price": 0.37
+  },
+  "salt": "42",
+  "nonce": "7",
+  "orderSignature": "0x475b7dfa8402f77138a8dc3eb5c42467bed505e5d6bc882c15626b5f4b840804206fc71fd8d1768baefc2a46b1a7f497da454cc593ee2ec9eaca1d868d70fab31c",
+  "cancel": {
+    "orderId": "golden-order-1",
+    "deadline": "1900000000"
+  },
+  "cancelSignature": "0x102b9cb40bc85727c57a47466a09c3182dff612d41baa0501f533c99ccaa52973b7a430607e0885aaa8f852c52316815e0099815ba0a59758195959340f79bf71b"
+}
