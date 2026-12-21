@@ -89,6 +89,25 @@ importers:
         specifier: ^2.1.0
         version: 2.1.9(@types/node@22.19.17)
 
+  packages/wallet:
+    dependencies:
+      '@metamask/smart-accounts-kit':
+        specifier: 1.7.0
+        version: 1.7.0(typescript@5.9.3)(viem@2.48.8(bufferutil@4.1.0)(typescript@5.9.3)(utf-8-validate@5.0.10)(zod@4.4.3))(zod@4.4.3)
+      '@verex/sdk':
+        specifier: workspace:*
+        version: link:../sdk
+      viem:
+        specifier: ^2.21.0
+        version: 2.48.8(bufferutil@4.1.0)(typescript@5.9.3)(utf-8-validate@5.0.10)(zod@4.4.3)
+    devDependencies:
+      '@types/node':
+        specifier: ^20.0.0
+        version: 20.19.39
+      typescript:
+        specifier: ^5.4.0
+        version: 5.9.3
+
   packages/web:
     dependencies:
       '@metamask/smart-accounts-kit':
@@ -106,6 +125,9 @@ importers:
       '@verex/sdk':
         specifier: workspace:*
         version: link:../sdk
+      '@verex/wallet':
+        specifier: workspace:*
+        version: link:../wallet
       autoprefixer:
         specifier: ^10.5.2
         version: 10.5.2(postcss@8.5.16)

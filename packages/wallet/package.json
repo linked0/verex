@@ -1,0 +1,30 @@
+{
+  "name": "@verex/wallet",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./wallet-kinds": {
+      "types": "./dist/wallet-kinds/index.d.ts",
+      "default": "./dist/wallet-kinds/index.js"
+    },
+    "./*": {
+      "types": "./dist/*.d.ts",
+      "default": "./dist/*.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc",
+    "test": "pnpm build && node --test test/*.test.mjs",
+    "clean": "rm -rf dist"
+  },
+  "dependencies": {
+    "@metamask/smart-accounts-kit": "1.7.0",
+    "@verex/sdk": "workspace:*",
+    "viem": "^2.21.0"
+  },
+  "devDependencies": {
+    "@types/node": "^20.0.0",
+    "typescript": "^5.4.0"
+  }
+}

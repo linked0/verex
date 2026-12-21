@@ -3,11 +3,13 @@ import { Suspense } from "react";
 import "./globals.css";
 import { SiteNav } from "@/components/SiteNav";
 import { LocaleProvider } from "@/components/LocaleProvider";
+import { MovingNotice } from "@/components/MovingNotice";
 import { ThemeProvider, THEME_INIT_SCRIPT } from "@/components/ThemeProvider";
 import { TradingPausedBanner } from "@/components/TradingPausedBanner";
 import { WalletProvider } from "@/components/WalletProvider";
 import { WelcomeOverlay } from "@/components/WelcomeOverlay";
 import { getLocale, getT } from "@/lib/i18n-server";
+import { jayverseVerexUrl, moveMode } from "@/lib/jayverse-move";
 
 export const metadata: Metadata = {
   title: "Verex — Prediction Market",
@@ -32,6 +34,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
               <Suspense>
                 <SiteNav />
               </Suspense>
+              {moveMode() === "notice" && <MovingNotice to={jayverseVerexUrl()} />}
               <TradingPausedBanner />
               <WelcomeOverlay />
               {children}

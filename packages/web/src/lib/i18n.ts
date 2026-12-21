@@ -597,6 +597,12 @@ const en = {
   "orders.parked": "Parked: signed for the other exchange. It returns to the book when that exchange is active again.",
   "withdraw.toOwner": "Withdraw {amount} jUSD to your wallet {owner}",
 
+  // The move to the Jayverse site (lib/jayverse-move.ts): shown while JAYVERSE_MOVE=notice.
+  "move.title": "Verex is moving to the Jayverse site.",
+  "move.body": "The same markets and the same wallets are already there, and this address will soon open them for you.",
+  "move.open": "Open this page there",
+  "move.key": "This browser holds a Verex wallet ({address}), and its key doesn't move by itself. Copy or download the key here, then open the wallet there and choose Import a key.",
+
   // P3, the devnet launch (spec dec-02 §9): the banner shown while /config.preflight says this network's contracts
   // are missing.
   "preflight.title": "Trading is paused.",
@@ -1182,6 +1188,11 @@ const ko: Record<MessageKey, string> = {
   "relay.timeout": "릴레이어가 아직 처리를 확인하지 못했습니다. 곧 반영될 수 있으니 잠시 뒤에 다시 확인하세요.",
   "orders.parked": "대기 중: 다른 거래소용으로 서명한 주문입니다. 그 거래소가 다시 켜지면 호가창에 돌아옵니다.",
   "withdraw.toOwner": "내 지갑({owner})으로 {amount} jUSD 출금",
+
+  "move.title": "Verex가 Jayverse 사이트로 옮겨 갑니다.",
+  "move.body": "같은 마켓과 같은 지갑을 이미 그곳에서 쓸 수 있고, 이 주소도 곧 그곳을 열게 됩니다.",
+  "move.open": "이 페이지를 그곳에서 열기",
+  "move.key": "이 브라우저에 Verex 지갑({address})이 있는데, 그 키는 저절로 옮겨 가지 않습니다. 여기서 키를 복사하거나 내려받은 다음, 그곳의 지갑에서 '키 가져오기'를 누르세요.",
 
   "preflight.title": "거래가 일시 중지됐습니다.",
   "preflight.body": "이 네트워크에 Verex 컨트랙트가 없어서 다시 배포될 때까지 주문할 수 없습니다. 마켓은 계속 둘러볼 수 있습니다.",

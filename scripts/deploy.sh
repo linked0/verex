@@ -25,6 +25,10 @@ DB_INSTANCE=${DB_INSTANCE:-verex-db}
 DB_NAME=${DB_NAME:-verex}
 DB_USER=${DB_USER:-verex}
 DOMAIN=${DOMAIN:-}                       # e.g. staging.verex.jaylabs.xyz (setup-dns.sh hint)
+# The visitor screens now live on the Jayverse site (packages/web/src/lib/jayverse-move.ts).
+# Empty: nothing changes. "notice": every page says so. "forward": visitor paths go there.
+JAYVERSE_MOVE=${JAYVERSE_MOVE:-}
+JAYVERSE_VEREX_URL=${JAYVERSE_VEREX_URL:-https://www.jaylabs.xyz/live/verex}
 SKIP_SEED=${SKIP_SEED:-}                 # set to skip seed.ts entirely (schema migration
                                           # still runs) — for a backbone that's already
                                           # been prepared/seeded elsewhere (re-running
@@ -201,7 +205,10 @@ API_ENV_PAIRS=()
 # user to their own machine, so it must be set explicitly whenever funding is
 # on. DOMAIN if there is one; otherwise the web service's own run.app URL,
 # resolved below once that service exists.
-if [ -n "$API_STRIPE_SECRETS" ] && [ -n "$DOMAIN" ]; then
+# Once the move to the Jayverse site is on (JAYVERSE_MOVE below), the payer comes back there.
+if [ -n "$API_STRIPE_SECRETS" ] && [ -n "$JAYVERSE_MOVE" ]; then
+  API_ENV_PAIRS+=("VEREX_WEB_URL=$JAYVERSE_VEREX_URL")
+elif [ -n "$API_STRIPE_SECRETS" ] && [ -n "$DOMAIN" ]; then
   API_ENV_PAIRS+=("VEREX_WEB_URL=https://$DOMAIN")
 fi
 # --- Relayer (smart wallets: gasless 7702 setup, redeem, Safe transactions; spec §9) ---
@@ -241,7 +248,7 @@ API_URL=$(gcloud run services describe "$SERVICE_API" --region "$REGION" --forma
 echo "▶ Deploy $SERVICE_WEB"
 # --clear-secrets: the web uses none, and a secret an older deploy set stays until it is cleared.
 gcloud run deploy "$SERVICE_WEB" --image "$WEB_IMAGE" --region "$REGION" \
-  --set-env-vars "API_URL=$API_URL" \
+  --set-env-vars "API_URL=$API_URL,JAYVERSE_MOVE=$JAYVERSE_MOVE,JAYVERSE_VEREX_URL=$JAYVERSE_VEREX_URL" \
   --clear-secrets \
   --max-instances 2 \
   --allow-unauthenticated
@@ -250,7 +257,7 @@ WEB_URL=$(gcloud run services describe "$SERVICE_WEB" --region "$REGION" --forma
 # With no custom DOMAIN the web origin is only knowable after the web service
 # exists, so backfill it now. Without this the API would keep its localhost
 # default and Stripe would return a paying user to their own machine.
-if [ -n "$API_STRIPE_SECRETS" ] && [ -z "$DOMAIN" ]; then
+if [ -n "$API_STRIPE_SECRETS" ] && [ -z "$DOMAIN" ] && [ -z "$JAYVERSE_MOVE" ]; then
   echo "▶ Point Stripe's Checkout return at $WEB_URL"
   gcloud run services update "$SERVICE_API" --region "$REGION" \
     --update-env-vars "VEREX_WEB_URL=$WEB_URL" >/dev/null
